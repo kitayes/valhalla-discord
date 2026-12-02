@@ -52,6 +52,12 @@ type MatchService interface {
 	GetPlayerStats(ctx context.Context, name string) (*PlayerStats, error)
 	GetPlayerStatsByID(ctx context.Context, id int) (*PlayerStats, error)
 	GetLifetimeMedals(ctx context.Context, playerID int) (models.Medals, error)
+	GetPlayerInsights(ctx context.Context, playerID int) (*PlayerInsights, error)
+	GetBatchStreaks(ctx context.Context) (map[int]int, error)
+	GetWeeklyDigest(ctx context.Context) (*WeeklyDigest, error)
+	SetFavoriteHeroes(ctx context.Context, playerID int, heroes []string) error
+	GetFavoriteHeroes(ctx context.Context, playerID int) ([]string, error)
+	GetFavoriteHeroesBatch(ctx context.Context, playerIDs []int) (map[int][]string, error)
 
 	// Shutdown drains in-flight background work (currently Google Sheets syncs)
 	// before the process exits. It is part of the interface rather than

@@ -1,6 +1,7 @@
 package discord
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"blackwatch/internal/application"
 	"blackwatch/internal/domain"
 	"blackwatch/internal/models"
 
@@ -74,6 +74,9 @@ func (b *Bot) handleCreateMatch(ctx context.Context, s *discordgo.Session, i *di
 	}
 
 	sort.Slice(activePlayers, func(a, b int) bool { return activePlayers[a].ID < activePlayers[b].ID })
+	if len(activePlayers) > draftPickPageSize {
+		activePlayers = activePlayers[:draftPickPageSize]
+	}
 
 	var playerOptions []discordgo.SelectMenuOption
 	for _, p := range activePlayers {
@@ -342,12 +345,16 @@ func (b *Bot) publishCreatedMatch(
 	b.openBettingWindow(ctx, matchID)
 	b.startBettingTimer(matchID)
 	b.notifyTelegramMatchLive(matchID, captainAName, captainBName)
+	b.goBackground("refresh-lobby-panel", interactionTimeout, func(context.Context) {
+		b.refreshLobbyPanel(s)
+	})
 }
 
-// matchResultButtons builds the referee's WIN buttons for a match.
+// matchResultButtons builds the referee's WIN buttons + Room ID button for a match.
 func matchResultButtons(matchID int) []discordgo.MessageComponent {
 	return []discordgo.MessageComponent{
 		discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+			discordgo.Button{Label: "Указать Room ID", Style: discordgo.PrimaryButton, CustomID: fmt.Sprintf("%s%d", buttonMatchRoomPrefix, matchID), Emoji: &discordgo.ComponentEmoji{Name: "🎮"}},
 			discordgo.Button{Label: "Team A WIN", Style: discordgo.SuccessButton, CustomID: fmt.Sprintf("%s_%d", buttonTeamAWin, matchID), Emoji: &discordgo.ComponentEmoji{Name: "🏆"}},
 			discordgo.Button{Label: "Team B WIN", Style: discordgo.DangerButton, CustomID: fmt.Sprintf("%s_%d", buttonTeamBWin, matchID), Emoji: &discordgo.ComponentEmoji{Name: "🏆"}},
 		}},
@@ -425,6 +432,23 @@ func (b *Bot) onMatchWinButton(s *discordgo.Session, i *discordgo.InteractionCre
 		b.processTelegramPayout(bg, matchID, winner)
 	})
 
+	// Snapshot pre-match MMRs & streaks BEFORE ProcessMatchResult mutates
+	// ratings so we can compute exact per-player deltas, UPSET detection, and
+	// bounty-broken callouts for the post-match PNG graphic.
+	var (
+		oldMMRs         map[int]int
+		preMatchStreaks map[int]int
+	)
+	if preMatch, err := b.services.Lobby.GetMatch(ctx, matchID); err == nil && preMatch != nil {
+		allIDs := concatIDs(preMatch.TeamAIDs, preMatch.TeamBIDs)
+		if m, err := b.services.Lobby.GetPlayerMMRsBatch(ctx, allIDs); err == nil {
+			oldMMRs = m
+		}
+		if st, err := b.services.MatchService.GetBatchStreaks(ctx); err == nil {
+			preMatchStreaks = st
+		}
+	}
+
 	// MVP/SVP are read off the match screenshot and stored on the match, so an
 	// empty pair here means "use whatever was recognised".
 	newMMRs, tierChanges, err := b.services.EloService.ProcessMatchResult(ctx, matchID, winner, "", "")
@@ -463,17 +487,38 @@ func (b *Bot) onMatchWinButton(s *discordgo.Session, i *discordgo.InteractionCre
 		return
 	}
 
-	// The requeue button rides on the result card instead of arriving as its own
-	// message. One match used to leave two messages in the channel, and the
-	// second one carried nothing but a button.
+	// Build rich result embed + post-match esports PNG card (with MMR deltas & UPSET badge).
 	embed := b.buildMatchResultEmbed(ctx, match, winner)
+	cardData := b.buildMatchCardData(ctx, match, winner, oldMMRs, newMMRs, preMatchStreaks)
+	if cardData.IsUpset {
+		embed.Title = fmt.Sprintf("🔥 UPSET! Матч #%d — Победила %s!", match.ID, winner)
+		embed.Color = colorGold
+	}
+	if cardData.HypeNote != "" {
+		embed.Description = cardData.HypeNote
+	}
+
+	var files []*discordgo.File
+	if pngBytes, err := RenderMatchResultCard(cardData); err != nil {
+		b.logger.Warn("match: failed to render result PNG for #%d: %v", matchID, err)
+	} else {
+		fileName := fmt.Sprintf("match_%d.png", matchID)
+		embed.Image = &discordgo.MessageEmbedImage{URL: "attachment://" + fileName}
+		files = []*discordgo.File{{
+			Name:        fileName,
+			ContentType: "image/png",
+			Reader:      bytes.NewReader(pngBytes),
+		}}
+	}
+
 	b.respond(s, i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseUpdateMessage,
 		Data: &discordgo.InteractionResponseData{
 			Embeds: []*discordgo.MessageEmbed{embed},
+			Files:  files,
 			Components: []discordgo.MessageComponent{
 				discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-					discordgo.Button{Label: "🔁 Встать в очередь лобби", Style: discordgo.SecondaryButton, CustomID: fmt.Sprintf("requeue_%d", matchID)},
+					discordgo.Button{Label: "🔁 Встать в пул миксов", Style: discordgo.SecondaryButton, CustomID: fmt.Sprintf("requeue_%d", matchID)},
 				}},
 			},
 		},
@@ -485,6 +530,10 @@ func (b *Bot) onMatchWinButton(s *discordgo.Session, i *discordgo.InteractionCre
 			b.archiveThreadIfMatchFinished(bg, s, threadID)
 		})
 	}
+
+	b.goBackground("cleanup-match-voices", backgroundTimeout, func(context.Context) {
+		b.cleanupMatchVoices(s, matchID, true)
+	})
 }
 
 // =====================================================================
@@ -555,7 +604,14 @@ func (b *Bot) handleCancelMatch(ctx context.Context, s *discordgo.Session, i *di
 		})
 	}
 
-	b.respondMessage(s, i, fmt.Sprintf("✅ Матч #%d отменён. Возвращено в лобби: %d из %d. %s",
+	b.goBackground("cleanup-match-voices", backgroundTimeout, func(context.Context) {
+		b.cleanupMatchVoices(s, matchID, true)
+	})
+	b.goBackground("refresh-lobby-panel", interactionTimeout, func(context.Context) {
+		b.refreshLobbyPanel(s)
+	})
+
+	b.respondMessage(s, i, fmt.Sprintf("✅ Матч #%d отменён. Возвращено в пул: %d из %d. %s",
 		matchID, requeued, len(playerIDs), refundNote), false)
 }
 
@@ -651,6 +707,13 @@ func (b *Bot) onRequeueButton(s *discordgo.Session, i *discordgo.InteractionCrea
 		return
 	}
 
+	if !b.isUserOnStage(b.guildID(i.GuildID), userID) {
+		b.respondMessage(s, i.Interaction, fmt.Sprintf(
+			"🎙️ Сначала вернитесь на трибуну <#%s>, а затем встаньте в пул миксов!",
+			b.cfg.MixStageChannelID), true)
+		return
+	}
+
 	place, err := b.services.Lobby.TryAddPlayer(ctx, player, userID)
 	if err != nil && !errors.Is(err, domain.ErrAlreadyQueued) {
 		b.logger.Warn("requeue: player %d refused: %v", player.ID, err)
@@ -658,15 +721,17 @@ func (b *Bot) onRequeueButton(s *discordgo.Session, i *discordgo.InteractionCrea
 		return
 	}
 
-	content := "✅ Вы снова в лобби!"
-	if place == application.PlaceWaitlist {
-		content = "ℹ️ Основное лобби заполнено. Вы добавлены в резерв."
-	}
+	roles := b.services.Lobby.GetLastRoles(player.ID)
+	content := fmt.Sprintf("✅ Вы снова в пуле миксов! Роли: **%s** *(сменить можно на панели пула)*.",
+		domain.FormatMixRolesText(roles))
 
-	b.logger.Info("requeue: player %s (ID: %d) rejoined lobby (%s)", player.Name, player.ID, place)
+	b.logger.Info("requeue: player %s (ID: %d) rejoined mix pool (%s)", player.Name, player.ID, place)
 	b.respond(s, i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{Content: content, Flags: discordgo.MessageFlagsEphemeral},
+	})
+	b.goBackground("refresh-lobby-panel", interactionTimeout, func(context.Context) {
+		b.refreshLobbyPanel(s)
 	})
 }
 
@@ -942,6 +1007,100 @@ func (b *Bot) buildMatchResultEmbed(ctx context.Context, match *models.LobbyMatc
 			{Name: "🛡️ Team A", Value: formatPlayerList(b.getPlayerNames(ctx, match.TeamAIDs)), Inline: true},
 			{Name: "⚔️ Team B", Value: formatPlayerList(b.getPlayerNames(ctx, match.TeamBIDs)), Inline: true},
 		},
+	}
+}
+
+const upsetMMRGap = 50
+
+func (b *Bot) buildMatchCardData(
+	ctx context.Context,
+	match *models.LobbyMatch,
+	winner string,
+	oldMMRs, newMMRs, preMatchStreaks map[int]int,
+) MatchCardData {
+	allIDs := concatIDs(match.TeamAIDs, match.TeamBIDs)
+	nameMap, err := b.services.MatchService.GetPlayerNamesByIDs(ctx, allIDs)
+	if err != nil {
+		nameMap = map[int]string{}
+	}
+
+	buildSide := func(ids []int, capID int, sideWon bool) ([]MatchCardPlayer, int) {
+		out := make([]MatchCardPlayer, 0, len(ids))
+		sumOld := 0
+		for _, pid := range ids {
+			name := nameMap[pid]
+			if name == "" {
+				name = fmt.Sprintf("ID:%d", pid)
+			}
+			oldV := mmrOrBase(oldMMRs, pid)
+			newV := oldV
+			if v, ok := newMMRs[pid]; ok {
+				newV = v
+			}
+			sumOld += oldV
+
+			isMVP := sideWon && match.MVP != "" && strings.EqualFold(strings.TrimSpace(name), strings.TrimSpace(match.MVP))
+			isSVP := !sideWon && match.SVP != "" && strings.EqualFold(strings.TrimSpace(name), strings.TrimSpace(match.SVP))
+
+			out = append(out, MatchCardPlayer{
+				Name:      name,
+				IsCaptain: pid == capID,
+				NewMMR:    newV,
+				Delta:     newV - oldV,
+				IsMVP:     isMVP,
+				IsSVP:     isSVP,
+			})
+		}
+		avg := domain.BaseMMR
+		if len(ids) > 0 {
+			avg = sumOld / len(ids)
+		}
+		return out, avg
+	}
+
+	teamA, avgA := buildSide(match.TeamAIDs, match.CaptainAID, winner == domain.TeamA)
+	teamB, avgB := buildSide(match.TeamBIDs, match.CaptainBID, winner == domain.TeamB)
+
+	isUpset := (winner == domain.TeamA && avgB-avgA >= upsetMMRGap) ||
+		(winner == domain.TeamB && avgA-avgB >= upsetMMRGap)
+
+	var hypeNotes []string
+	if isUpset {
+		diff := avgB - avgA
+		if diff < 0 {
+			diff = -diff
+		}
+		hypeNotes = append(hypeNotes, fmt.Sprintf("UPSET! Андердоги переиграли фаворитов с разницей %d MMR!", diff))
+	}
+
+	losingIDs := match.TeamBIDs
+	if winner == domain.TeamB {
+		losingIDs = match.TeamAIDs
+	}
+	var broken []string
+	for _, pid := range losingIDs {
+		if st := preMatchStreaks[pid]; st >= 5 {
+			n := nameMap[pid]
+			if n == "" {
+				n = fmt.Sprintf("ID:%d", pid)
+			}
+			broken = append(broken, fmt.Sprintf("%s (%dW)", n, st))
+		}
+	}
+	if len(broken) > 0 {
+		hypeNotes = append(hypeNotes, "Охота за головами выполнена: прервана серия "+strings.Join(broken, ", ")+"!")
+	}
+
+	return MatchCardData{
+		MatchID:    match.ID,
+		Winner:     winner,
+		TeamAAvg:   avgA,
+		TeamBAvg:   avgB,
+		TeamA:      teamA,
+		TeamB:      teamB,
+		IsUpset:    isUpset,
+		HypeNote:   strings.Join(hypeNotes, " · "),
+		DateString: time.Now().Format("02.01.2006"),
 	}
 }
 

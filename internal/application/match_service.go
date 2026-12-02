@@ -123,7 +123,12 @@ func (s *MatchServiceImpl) ProcessImageWithPlayers(ctx context.Context, data []b
 		}()
 	}
 
-	return &models.MatchResult{MatchID: matchID, MVP: match.MVP, SVP: match.SVP}, nil
+	return &models.MatchResult{
+		MatchID: matchID,
+		MVP:     match.MVP,
+		SVP:     match.SVP,
+		Players: match.Players,
+	}, nil
 }
 
 func (s *MatchServiceImpl) ProcessImageFromURL(ctx context.Context, url string) (*models.MatchResult, error) {
@@ -681,4 +686,16 @@ func (s *MatchServiceImpl) GetExcelReport(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func (s *MatchServiceImpl) SetFavoriteHeroes(ctx context.Context, playerID int, heroes []string) error {
+	return s.repo.SetFavoriteHeroes(ctx, playerID, heroes)
+}
+
+func (s *MatchServiceImpl) GetFavoriteHeroes(ctx context.Context, playerID int) ([]string, error) {
+	return s.repo.GetFavoriteHeroes(ctx, playerID)
+}
+
+func (s *MatchServiceImpl) GetFavoriteHeroesBatch(ctx context.Context, playerIDs []int) (map[int][]string, error) {
+	return s.repo.GetFavoriteHeroesBatch(ctx, playerIDs)
 }

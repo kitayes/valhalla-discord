@@ -72,10 +72,35 @@ func main() {
 		return
 	}
 
-	gemini, err := ai.NewGeminiClient(cfg.GeminiKey)
-	if err != nil {
-		log.Error("failed to init gemini: %s", err.Error())
-		return
+	var (
+		ocrClient    *ai.OCRClient
+		geminiClient *ai.GeminiClient
+	)
+	if cfg.OCRURL != "" {
+		ocrClient = ai.NewOCRClient(cfg.OCRURL, cfg.OCRMinConfidence, nil)
+		log.Info("Local OpenCV+OCR parser enabled at %s (min confidence: %.2f)", cfg.OCRURL, cfg.OCRMinConfidence)
+	}
+	if cfg.GeminiKey != "" {
+		geminiClient, err = ai.NewGeminiClient(cfg.GeminiKey)
+		if err != nil {
+			log.Error("failed to init gemini: %s", err.Error())
+			if ocrClient == nil {
+				return
+			}
+		}
+	}
+
+	var imageParser application.AIProvider
+	switch {
+	case ocrClient != nil && geminiClient != nil:
+		imageParser = ai.NewHybridProvider(ocrClient, geminiClient, log)
+		log.Info("Screenshot parser mode: Hybrid (local OpenCV+OCR primary, Gemini fallback)")
+	case ocrClient != nil:
+		imageParser = ai.NewHybridProvider(ocrClient, nil, log)
+		log.Info("Screenshot parser mode: 100%% local OpenCV+OCR")
+	default:
+		imageParser = geminiClient
+		log.Info("Screenshot parser mode: Gemini API")
 	}
 
 	var sheetsClient sheets.Client
@@ -95,7 +120,7 @@ func main() {
 		log.Warn("%s not found, sheets integration disabled", cfg.GoogleCredentialsPath)
 	}
 
-	services := application.NewService(repos, gemini, sheetsClient, cfg.GoogleOwnerEmail, cfg.SpreadsheetID, cfg.HTTPTimeoutSec, log)
+	services := application.NewService(repos, imageParser, sheetsClient, cfg.GoogleOwnerEmail, cfg.SpreadsheetID, cfg.HTTPTimeoutSec, log)
 	if cfg.BracketEnabled() {
 		walkoverWin, walkoverLose, _ := config.ParseWalkoverScore(cfg.BracketWalkoverScore)
 		challongeHTTP := &http.Client{Timeout: time.Duration(cfg.HTTPTimeoutSec) * time.Second}

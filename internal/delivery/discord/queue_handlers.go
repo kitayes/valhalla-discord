@@ -19,10 +19,17 @@ import (
 const (
 	lobbyEmbedColor = 0x9B59B6
 
-	componentLabelMarkActive = "📌 Отметить активность / Войти в лобби"
-	componentLabelLeave      = "🚪 Выйти из лобби"
-	componentIDMarkActive    = "lobby_mark_active"
-	componentIDLeave         = "lobby_leave"
+	componentLabelJoinMix     = "Участвовать в миксах"
+	componentLabelChangeRoles = "Сменить роли"
+	componentLabelLeave       = "Выйти"
+
+	// componentIDMarkActive is kept for backwards compatibility with any
+	// previously posted /lobby panel messages.
+	componentIDMarkActive  = "lobby_mark_active"
+	componentIDJoinMix     = "lobby_join_roles"
+	componentIDChangeRoles = "lobby_change_roles"
+	componentIDLeave       = "lobby_leave"
+	selectMenuLobbyRoles   = "lobby_roles_select"
 
 	// create mix
 	selectMenuCreateMix = "create_mix_select"
@@ -31,7 +38,7 @@ const (
 func (b *Bot) newLobbyCommand() *discordgo.ApplicationCommand {
 	return &discordgo.ApplicationCommand{
 		Name:        "lobby",
-		Description: "Отправить постоянное сообщение лобби с кнопкой активности (Только админы)",
+		Description: "Отправить постоянную панель пула миксов (в чат Трибуны или канал)",
 	}
 }
 
@@ -45,6 +52,7 @@ func (b *Bot) newCreateMixCommand() *discordgo.ApplicationCommand {
 // RegisterQueueHandlers registers button and select-menu handlers.
 func (b *Bot) RegisterQueueHandlers() {
 	b.session.AddHandler(b.wrapRecover(b.onLobbyButton))
+	b.session.AddHandler(b.wrapRecover(b.onLobbyRolesSelect))
 	b.session.AddHandler(b.wrapRecover(b.onCreateMixSelect))
 }
 
@@ -54,62 +62,63 @@ func (b *Bot) onLobbyButton(s *discordgo.Session, i *discordgo.InteractionCreate
 	}
 
 	data := i.MessageComponentData()
-	if data.CustomID != componentIDMarkActive && data.CustomID != componentIDLeave {
+	switch data.CustomID {
+	case componentIDMarkActive, componentIDJoinMix, componentIDChangeRoles, componentIDLeave:
+	default:
 		return
 	}
 
 	ctx, cancel := b.opContext(interactionTimeout)
 	defer cancel()
 
-	// See guardComponent: the lobby buttons are the only entry into the queue
-	// for an ordinary user, and they carried neither the rate limit nor the
-	// licence check that /lobby itself goes through.
 	if !b.guardComponent(ctx, s, i.Interaction) {
 		return
 	}
 
+	if i.Message != nil {
+		b.setLobbyPanel(i.ChannelID, i.Message.ID)
+	}
+
 	switch data.CustomID {
-	case componentIDMarkActive:
-		b.handleMarkActive(ctx, s, i)
+	case componentIDMarkActive, componentIDJoinMix:
+		b.handleOpenRolePicker(ctx, s, i, false)
+	case componentIDChangeRoles:
+		b.handleOpenRolePicker(ctx, s, i, true)
 	case componentIDLeave:
 		b.handleLeaveLobby(ctx, s, i)
 	}
 }
 
-// handleLobbyPost creates or updates the permanent lobby message.
+// handleLobbyPost sends the live Mix Pool panel with visible Join / Change Roles / Leave buttons.
 func (b *Bot) handleLobbyPost(ctx context.Context, s *discordgo.Session, i *discordgo.Interaction) {
-	b.respond(s, i, &discordgo.InteractionResponse{
+	if err := s.InteractionRespond(i, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
-			Embeds: []*discordgo.MessageEmbed{
-				b.buildLobbyEmbed(),
-			},
+			Embeds:     []*discordgo.MessageEmbed{b.buildLobbyEmbed()},
 			Components: b.buildLobbyComponents(),
 		},
-	})
+	}); err != nil {
+		b.logger.Error("lobby: failed to post panel: %v", err)
+		return
+	}
+
+	if msg, err := s.InteractionResponse(i); err == nil && msg != nil {
+		b.setLobbyPanel(msg.ChannelID, msg.ID)
+	}
 }
 
-func (b *Bot) handleMarkActive(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) {
-	// Check if lobby is open
+func (b *Bot) handleOpenRolePicker(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate, changeOnly bool) {
 	if !b.services.Lobby.IsOpen() {
-		b.respond(s, i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{
-				Content: "🔒 Лобби закрыто администратором. Ожидайте открытия.",
-				Flags:   discordgo.MessageFlagsEphemeral,
-			},
-		})
+		b.respondMessage(s, i.Interaction, "🔒 Пул миксов сейчас закрыт администратором. Ожидайте открытия.", true)
 		return
 	}
 
 	member := interactionMember(i.Interaction)
-	if member == nil {
+	if member == nil || member.User == nil {
 		return
 	}
 	userID := member.User.ID
-	username := member.User.Username
 
-	// Look up player by discord_id
 	player, err := b.findPlayerByDiscordID(ctx, userID)
 	if err != nil {
 		b.respond(s, i.Interaction, &discordgo.InteractionResponse{
@@ -125,41 +134,148 @@ func (b *Bot) handleMarkActive(ctx context.Context, s *discordgo.Session, i *dis
 		return
 	}
 
-	place, joinErr := b.services.Lobby.TryAddPlayer(ctx, player, userID)
-	if errors.Is(joinErr, domain.ErrAlreadyQueued) {
-		// Already in lobby — the press is the activity confirmation. Name the
-		// outcome so the log line does not read "marked active ()".
-		b.services.Lobby.UpdateActivity(player.ID)
-		place, joinErr = application.PlaceAlreadyQueued, nil
+	if changeOnly && !b.services.Lobby.IsPlayerActive(player.ID) {
+		b.respondMessage(s, i.Interaction, "ℹ️ Вы ещё не в пуле миксов. Нажмите **«⚔️ Участвовать в миксах»**.", true)
+		return
 	}
 
-	// Refresh the lobby embed in place. Discord accepts exactly one response per
-	// interaction, so the warning cannot be a second InteractionRespond — it is
-	// sent as a follow-up once the update has been acknowledged.
-	if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+	guildID := b.guildID(i.GuildID)
+	if !changeOnly && !b.isUserOnStage(guildID, userID) {
+		b.respondMessage(s, i.Interaction, fmt.Sprintf(
+			"🎙️ Сначала зайдите на трибуну <#%s>, а затем нажмите **«⚔️ Участвовать в миксах»**!",
+			b.cfg.MixStageChannelID), true)
+		return
+	}
+
+	// Pre-select the player's previous roles so re-joining is one click.
+	prevRoles := b.services.Lobby.GetLastRoles(player.ID)
+	options := make([]discordgo.SelectMenuOption, 0, 5)
+	for _, r := range domain.AllMixRoles() {
+		options = append(options, discordgo.SelectMenuOption{
+			Label:   r.Label(),
+			Value:   string(r),
+			Emoji:   &discordgo.ComponentEmoji{Name: r.Emoji()},
+			Default: domain.HasMixRole(prevRoles, r),
+		})
+	}
+
+	minOne := 1
+	prompt := "🎯 **Выберите ваши роли для миксов** *(можно от 1 до всех 5 — «Филл»)*:"
+	if changeOnly || b.services.Lobby.IsPlayerActive(player.ID) {
+		prompt = "🔄 **Обновите роли** *(и одновременно подтвердите активность)*:"
+	}
+
+	b.respond(s, i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{
+			Content: prompt,
+			Flags:   discordgo.MessageFlagsEphemeral,
+			Components: []discordgo.MessageComponent{
+				discordgo.ActionsRow{
+					Components: []discordgo.MessageComponent{
+						discordgo.SelectMenu{
+							CustomID:    selectMenuLobbyRoles,
+							Placeholder: "Выберите от 1 до 5 ролей...",
+							MinValues:   &minOne,
+							MaxValues:   len(options),
+							Options:     options,
+						},
+					},
+				},
+			},
+		},
+	})
+}
+
+func (b *Bot) onLobbyRolesSelect(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	if i.Type != discordgo.InteractionMessageComponent {
+		return
+	}
+	data := i.MessageComponentData()
+	if data.CustomID != selectMenuLobbyRoles {
+		return
+	}
+
+	ctx, cancel := b.opContext(interactionTimeout)
+	defer cancel()
+
+	if !b.guardComponent(ctx, s, i.Interaction) {
+		return
+	}
+
+	member := interactionMember(i.Interaction)
+	if member == nil || member.User == nil {
+		return
+	}
+	userID := member.User.ID
+	username := member.User.Username
+
+	player, err := b.findPlayerByDiscordID(ctx, userID)
+	if err != nil {
+		b.respondMessage(s, i.Interaction, "⚠️ Ваш Discord не привязан к профилю. Используйте `/bind`.", true)
+		return
+	}
+
+	roles := make([]domain.MixRole, 0, len(data.Values))
+	for _, raw := range data.Values {
+		if r, ok := domain.ParseMixRole(raw); ok {
+			roles = append(roles, r)
+		}
+	}
+	roles = domain.NormalizeMixRoles(roles)
+	if len(roles) == 0 {
+		b.respondMessage(s, i.Interaction, "⚠️ Выберите хотя бы одну роль.", true)
+		return
+	}
+
+	guildID := b.guildID(i.GuildID)
+	alreadyIn := b.services.Lobby.IsPlayerActive(player.ID)
+	if !alreadyIn && !b.isUserOnStage(guildID, userID) {
+		b.respond(s, i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseUpdateMessage,
+			Data: &discordgo.InteractionResponseData{
+				Content: fmt.Sprintf(
+					"🎙️ Вы вышли с трибуны! Зайдите в <#%s> и повторите вход.",
+					b.cfg.MixStageChannelID),
+				Components: []discordgo.MessageComponent{},
+			},
+		})
+		return
+	}
+
+	var reply string
+	if alreadyIn {
+		if err := b.services.Lobby.UpdatePlayerRoles(player.ID, roles); err != nil {
+			b.logger.Warn("lobby: role update failed for %s (ID: %d): %v", username, player.ID, err)
+			reply = "⚠️ Не удалось обновить роли. Попробуйте ещё раз."
+		} else {
+			reply = fmt.Sprintf("✅ Роли обновлены: **%s** (активность подтверждена).", domain.FormatMixRolesText(roles))
+		}
+	} else {
+		_, joinErr := b.services.Lobby.TryAddPlayerWithRoles(ctx, player, userID, roles)
+		if errors.Is(joinErr, domain.ErrAlreadyQueued) {
+			_ = b.services.Lobby.UpdatePlayerRoles(player.ID, roles)
+			reply = fmt.Sprintf("✅ Вы уже в пуле! Роли обновлены: **%s**.", domain.FormatMixRolesText(roles))
+		} else if joinErr != nil {
+			b.logger.Warn("lobby: %s (ID: %d) refused: %v", username, player.ID, joinErr)
+			reply = joinMessage(joinErr)
+		} else {
+			reply = fmt.Sprintf("✅ **%s**, вы в пуле миксов!\n🎯 Роли: **%s**\n🎙️ Ожидайте назначения капитанов и драфта на трибуне.",
+				player.Name, domain.FormatMixRolesText(roles))
+		}
+	}
+
+	b.respond(s, i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseUpdateMessage,
 		Data: &discordgo.InteractionResponseData{
-			Embeds:     []*discordgo.MessageEmbed{b.buildLobbyEmbed()},
-			Components: b.buildLobbyComponents(),
+			Content:    reply,
+			Components: []discordgo.MessageComponent{},
 		},
-	}); err != nil {
-		b.logger.Error("lobby: failed to refresh embed for %s: %v", username, err)
-		return
-	}
+	})
 
-	if joinErr != nil {
-		b.logger.Warn("lobby: %s (ID: %d) refused: %v", username, player.ID, joinErr)
-		b.followupEphemeral(s, i.Interaction, joinMessage(joinErr))
-		return
-	}
-
-	if place == application.PlaceWaitlist {
-		b.followupEphemeral(s, i.Interaction, fmt.Sprintf(
-			"ℹ️ Основное лобби заполнено. Вы в резерве (позиция %d). Вы автоматически займёте место при выходе игрока из основного состава.",
-			b.services.Lobby.WaitlistPosition(player.ID)))
-	}
-
-	b.logger.Info("lobby: %s (ID: %d) marked active (%s)", username, player.ID, place)
+	b.goBackground("refresh-lobby-panel", interactionTimeout, func(context.Context) {
+		b.refreshLobbyPanel(s)
+	})
 }
 
 // followupEphemeral sends a private follow-up after an interaction has already
@@ -173,9 +289,7 @@ func (b *Bot) followupEphemeral(s *discordgo.Session, i *discordgo.Interaction, 
 	}
 }
 
-// joinMessage renders a queue refusal for the user. The service returns typed
-// errors now, so the wording lives here instead of being carried up from the
-// application layer as a pre-rendered string.
+// joinMessage renders a queue refusal for the user.
 func joinMessage(err error) string {
 	var banned *application.QueueBanError
 	switch {
@@ -183,15 +297,19 @@ func joinMessage(err error) string {
 		return fmt.Sprintf("⛔ Вы заблокированы в очереди до %s. Причина: %s",
 			banned.Until.Format("02.01.2006 15:04"), banned.Reason)
 	case errors.Is(err, domain.ErrLobbyClosed):
-		return "🔒 Лобби закрыто. Дождитесь открытия следующей сессии."
+		return "🔒 Пул миксов закрыт. Дождитесь открытия следующей сессии."
+	case errors.Is(err, domain.ErrInActiveDraft):
+		return "⚔️ Вы сейчас участвуете в активном драфте."
+	case errors.Is(err, domain.ErrInvalidRoles):
+		return "⚠️ Выберите хотя бы одну роль."
 	default:
-		return "⚠️ Не удалось встать в очередь. Попробуйте ещё раз через минуту."
+		return "⚠️ Не удалось войти в пул миксов. Попробуйте ещё раз через минуту."
 	}
 }
 
 func (b *Bot) handleLeaveLobby(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) {
 	member := interactionMember(i.Interaction)
-	if member == nil {
+	if member == nil || member.User == nil {
 		return
 	}
 
@@ -209,6 +327,27 @@ func (b *Bot) handleLeaveLobby(ctx context.Context, s *discordgo.Session, i *dis
 	})
 }
 
+// refreshLobbyPanel updates the tracked permanent Mix Pool panel message in-place.
+func (b *Bot) refreshLobbyPanel(s *discordgo.Session) {
+	if s == nil {
+		return
+	}
+	channelID, messageID := b.getLobbyPanel()
+	if channelID == "" || messageID == "" {
+		return
+	}
+	embeds := []*discordgo.MessageEmbed{b.buildLobbyEmbed()}
+	components := b.buildLobbyComponents()
+	if _, err := s.ChannelMessageEditComplex(&discordgo.MessageEdit{
+		Channel:    channelID,
+		ID:         messageID,
+		Embeds:     &embeds,
+		Components: &components,
+	}); err != nil {
+		b.logger.Warn("lobby: failed to refresh panel message %s/%s: %v", channelID, messageID, err)
+	}
+}
+
 // handleCreateMix sends the caller a select menu with active players.
 func (b *Bot) handleCreateMix(ctx context.Context, s *discordgo.Session, i *discordgo.Interaction) {
 	if !b.requireReferee(s, i) {
@@ -220,10 +359,12 @@ func (b *Bot) handleCreateMix(ctx context.Context, s *discordgo.Session, i *disc
 		return
 	}
 
-	// Sort by ID for consistent display
 	sort.Slice(activePlayers, func(a, b int) bool {
 		return activePlayers[a].ID < activePlayers[b].ID
 	})
+	if len(activePlayers) > draftPickPageSize {
+		activePlayers = activePlayers[:draftPickPageSize]
+	}
 
 	var options []discordgo.SelectMenuOption
 	for _, p := range activePlayers {
@@ -274,9 +415,6 @@ func (b *Bot) onCreateMixSelect(s *discordgo.Session, i *discordgo.InteractionCr
 	ctx, cancel := b.opContext(interactionTimeout)
 	defer cancel()
 
-	// Component interactions bypass onInteraction entirely, so this handler is
-	// the only place the caller can be checked. /create_mix that produced this
-	// menu is admin-gated; the menu itself was not.
 	if !b.guardComponent(ctx, s, i.Interaction) {
 		return
 	}
@@ -289,7 +427,6 @@ func (b *Bot) onCreateMixSelect(s *discordgo.Session, i *discordgo.InteractionCr
 		return
 	}
 
-	// Parse selected player IDs
 	playerIDs := make([]int, 0, len(selectedIDs))
 	for _, val := range selectedIDs {
 		id := parseID(val)
@@ -301,8 +438,6 @@ func (b *Bot) onCreateMixSelect(s *discordgo.Session, i *discordgo.InteractionCr
 		playerIDs = append(playerIDs, id)
 	}
 
-	// Names are not decoration: they are cached against the thread and drive the
-	// AI screenshot matching for it. Continuing on error cached an empty roster.
 	nameMap, err := b.services.MatchService.GetPlayerNamesByIDs(ctx, playerIDs)
 	if err != nil {
 		b.logger.Error("mix: failed to resolve player names: %v", err)
@@ -319,11 +454,9 @@ func (b *Bot) onCreateMixSelect(s *discordgo.Session, i *discordgo.InteractionCr
 	signature := fmt.Sprintf("MIX-%s", strings.Join(selectedIDs, "-"))
 	mixTitle := fmt.Sprintf("Микс %s", strings.Join(playerNames, ", "))
 
-	// Open a Discord Thread from the interaction message
 	thread, err := s.MessageThreadStart(i.ChannelID, i.Message.ID, mixTitle, 60)
 	if err != nil {
 		b.logger.Warn("mix: failed to create thread: %v", err)
-		// Fallback: send ephemeral message without thread
 		b.respond(s, i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
@@ -334,7 +467,6 @@ func (b *Bot) onCreateMixSelect(s *discordgo.Session, i *discordgo.InteractionCr
 		return
 	}
 
-	// Send the confirmation message inside the new thread
 	_, err = s.ChannelMessageSend(thread.ID, fmt.Sprintf(
 		"✅ **Микс создан!**\n\n🗡️ Сигнатура: `%s`\n👥 Игроки: %s\n\n📸 Капитаны, скиньте скриншот результата **в эту ветку** после игры, я его обработаю.",
 		signature, strings.Join(playerNames, ", "),
@@ -343,7 +475,6 @@ func (b *Bot) onCreateMixSelect(s *discordgo.Session, i *discordgo.InteractionCr
 		b.logger.Warn("mix: failed to send thread message: %v", err)
 	}
 
-	// Respond to the interaction (ephemeral) confirming thread creation
 	b.respond(s, i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
@@ -354,25 +485,70 @@ func (b *Bot) onCreateMixSelect(s *discordgo.Session, i *discordgo.InteractionCr
 	})
 
 	b.logger.Info("mix: thread %s created for signature %s", thread.ID, signature)
-
-	// Save the thread_id to the database so screenshots in this thread
-	// can be matched to the correct player list for AI processing.
-	// Note: create_mix doesn't create a lobby_matches row yet — for admins,
-	// this is informational. The real thread_id assignment happens in
-	// handleSelectTeamA and handleBalance via CreateMatch → SaveThreadID.
-	// We store it on an in-memory map as fallback.
 	b.setThreadPlayers(thread.ID, playerNames)
 }
 
 func (b *Bot) buildLobbyEmbed() *discordgo.MessageEmbed {
-	description := b.services.Lobby.FormatPlayerList()
+	isOpen := b.services.Lobby.IsOpen()
+	entries := b.services.Lobby.GetPoolEntries()
+	roleCounts := b.services.Lobby.RoleCounts()
+
+	var onStage map[string]bool
+	if b.cfg != nil && b.cfg.GuildID != "" {
+		onStage = b.stageMemberSet(b.cfg.GuildID)
+	}
+
+	var sb strings.Builder
+	if !isOpen {
+		sb.WriteString("🔒 **Пул миксов закрыт.** Ожидайте объявления судьи.\n")
+	} else {
+		if b.cfg != nil && b.cfg.MixStageChannelID != "" {
+			sb.WriteString(fmt.Sprintf("🎙️ **Трибуна миксов:** <#%s>\n", b.cfg.MixStageChannelID))
+		}
+		sb.WriteString("Жмите **«⚔️ Участвовать в миксах»**, выбирайте свои роли (от 1 до всех 5) — судья назначит капитанов для змейка-драфта `1-2-2-2-1`.\n\n")
+	}
+
+	roleParts := make([]string, 0, 5)
+	for _, r := range domain.AllMixRoles() {
+		roleParts = append(roleParts, fmt.Sprintf("%s **%d**", r.Display(), roleCounts[r]))
+	}
+	sb.WriteString(fmt.Sprintf("**В пуле: %d чел.** *(без лимита)*\n", len(entries)))
+	sb.WriteString(strings.Join(roleParts, " · "))
+	sb.WriteString("\n\n")
+
+	if len(entries) == 0 {
+		sb.WriteString("*Пока никого нет — будь первым!*")
+	} else {
+		const maxShown = 40
+		shown := len(entries)
+		if shown > maxShown {
+			shown = maxShown
+		}
+		for idx := 0; idx < shown; idx++ {
+			e := entries[idx]
+			stageMark := ""
+			if onStage[e.DiscordID] {
+				stageMark = " 🎙️"
+			}
+			sb.WriteString(fmt.Sprintf("%d. **%s**%s — %s\n",
+				idx+1, e.Player.Name, stageMark, domain.FormatMixRolesCompact(e.Roles)))
+		}
+		if len(entries) > maxShown {
+			sb.WriteString(fmt.Sprintf("\n*… и ещё %d игроков в пуле*", len(entries)-maxShown))
+		}
+	}
+
+	color := lobbyEmbedColor
+	if !isOpen {
+		color = colorGray
+	}
 
 	return &discordgo.MessageEmbed{
-		Title:       "⚔️ Игровое Лобби",
-		Description: description,
-		Color:       lobbyEmbedColor,
+		Title:       "⚔️ Пул миксов — Трибуна",
+		Description: sb.String(),
+		Color:       color,
 		Footer: &discordgo.MessageEmbedFooter{
-			Text: "BlackWatch Community — Ежедневные миксы",
+			Text: "Valhalla Mixes · Судья запускает драфт командой /draft @CapA @CapB",
 		},
 	}
 }
@@ -381,6 +557,7 @@ func (b *Bot) buildLobbyComponents() []discordgo.MessageComponent {
 	isOpen := b.services.Lobby.IsOpen()
 
 	joinStyle := discordgo.SuccessButton
+	changeStyle := discordgo.SecondaryButton
 	leaveStyle := discordgo.DangerButton
 	if !isOpen {
 		joinStyle = discordgo.SecondaryButton
@@ -391,10 +568,17 @@ func (b *Bot) buildLobbyComponents() []discordgo.MessageComponent {
 		discordgo.ActionsRow{
 			Components: []discordgo.MessageComponent{
 				discordgo.Button{
-					Label:    componentLabelMarkActive,
+					Label:    componentLabelJoinMix,
 					Style:    joinStyle,
-					CustomID: componentIDMarkActive,
-					Emoji:    &discordgo.ComponentEmoji{Name: "📌"},
+					CustomID: componentIDJoinMix,
+					Emoji:    &discordgo.ComponentEmoji{Name: "⚔️"},
+					Disabled: !isOpen,
+				},
+				discordgo.Button{
+					Label:    componentLabelChangeRoles,
+					Style:    changeStyle,
+					CustomID: componentIDChangeRoles,
+					Emoji:    &discordgo.ComponentEmoji{Name: "🔄"},
 					Disabled: !isOpen,
 				},
 				discordgo.Button{
@@ -421,25 +605,37 @@ func (b *Bot) handleLobbyKick(ctx context.Context, s *discordgo.Session, i *disc
 		name = fmt.Sprintf("ID:%d", id)
 	}
 	if !b.services.Lobby.RemovePlayer(id) {
-		b.respondMessage(s, i, fmt.Sprintf("ℹ️ Игрока **%s** не было в лобби.", name), true)
+		b.respondMessage(s, i, fmt.Sprintf("ℹ️ Игрока **%s** не было в пуле.", name), true)
 		return
 	}
-	b.respondMessage(s, i, fmt.Sprintf("👢 Игрок **%s** кикнут из лобби.", name), false)
+	b.respondMessage(s, i, fmt.Sprintf("👢 Игрок **%s** кикнут из пула миксов.", name), false)
+	b.goBackground("refresh-lobby-panel", interactionTimeout, func(context.Context) {
+		b.refreshLobbyPanel(s)
+	})
 }
 
 func (b *Bot) handleLobbyClose(ctx context.Context, s *discordgo.Session, i *discordgo.Interaction) {
 	b.services.Lobby.CloseLobby()
-	b.respondMessage(s, i, "🔒 Лобби закрыто. Кнопки входа отключены.", false)
+	b.respondMessage(s, i, "🔒 Пул миксов закрыт. Кнопки входа отключены.", false)
+	b.goBackground("refresh-lobby-panel", interactionTimeout, func(context.Context) {
+		b.refreshLobbyPanel(s)
+	})
 }
 
 func (b *Bot) handleLobbyOpen(ctx context.Context, s *discordgo.Session, i *discordgo.Interaction) {
 	b.services.Lobby.OpenLobby()
-	b.respondMessage(s, i, "🔓 Лобби открыто. Игроки могут регистрироваться.", false)
+	b.respondMessage(s, i, "🔓 Пул миксов открыт. Игроки могут записываться и выбирать роли.", false)
+	b.goBackground("refresh-lobby-panel", interactionTimeout, func(context.Context) {
+		b.refreshLobbyPanel(s)
+	})
 }
 
 func (b *Bot) handleLobbyClear(ctx context.Context, s *discordgo.Session, i *discordgo.Interaction) {
 	b.services.Lobby.ClearAll()
-	b.respondMessage(s, i, "🧹 Лобби полностью очищено.", false)
+	b.respondMessage(s, i, "🧹 Пул миксов полностью очищен.", false)
+	b.goBackground("refresh-lobby-panel", interactionTimeout, func(context.Context) {
+		b.refreshLobbyPanel(s)
+	})
 }
 
 func (b *Bot) handleLobbyStatus(ctx context.Context, s *discordgo.Session, i *discordgo.Interaction) {
@@ -472,7 +668,6 @@ func (b *Bot) handleQueueBan(ctx context.Context, s *discordgo.Session, i *disco
 		return
 	}
 
-	// Look up discord_id
 	discordID, err := b.services.MatchService.GetDiscordIDByPlayerID(ctx, playerID)
 	if err != nil {
 		if errors.Is(err, domain.ErrPlayerNotFound) || errors.Is(err, domain.ErrDiscordNotLinked) {
@@ -500,14 +695,8 @@ func (b *Bot) handleQueueBan(ctx context.Context, s *discordgo.Session, i *disco
 	b.respondMessage(s, i, fmt.Sprintf("⛔ Игрок **%s** забанен в очереди на %s. Причина: %s", name, durationStr, reason), false)
 }
 
-// maxQueueBanDuration caps a ban so a typo cannot exile somebody until the next
-// century. Nothing else bounds the value: it goes straight into banned_until.
 const maxQueueBanDuration = 365 * 24 * time.Hour
 
-// parseDuration parses a ban length. time.ParseDuration already understands
-// "1h"/"12h"/"24h"; the only thing it lacks is a day suffix, so that is all this
-// adds. Zero and negative values are rejected — they would write a ban row that
-// has already expired.
 func parseDuration(s string) (time.Duration, error) {
 	s = strings.ToLower(strings.TrimSpace(s))
 
@@ -536,7 +725,6 @@ func parseDuration(s string) (time.Duration, error) {
 }
 
 // findPlayerByDiscordID looks up a player by discord_id in the database.
-// Uses O(1) direct SQL query — no longer loads all players into memory.
 func (b *Bot) findPlayerByDiscordID(ctx context.Context, discordID string) (models.Player, error) {
 	id, name, err := b.services.MatchService.GetPlayerByDiscordID(ctx, discordID)
 	if err != nil {

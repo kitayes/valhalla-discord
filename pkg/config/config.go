@@ -16,10 +16,12 @@ import (
 
 type Config struct {
 	Repo          repository.Config `envPrefix:"REPO_"`
-	DiscordToken  string            `env:"DISCORD_TOKEN" envDefault:""`
-	TelegramToken string            `env:"TELEGRAM_TOKEN" envDefault:""`
-	GeminiKey     string            `env:"GEMINI_KEY" envDefault:""`
-	LogLevel      string            `env:"LOGGER_LEVEL" envDefault:"debug"`
+	DiscordToken     string  `env:"DISCORD_TOKEN" envDefault:""`
+	TelegramToken    string  `env:"TELEGRAM_TOKEN" envDefault:""`
+	GeminiKey        string  `env:"GEMINI_KEY" envDefault:""`
+	OCRURL           string  `env:"OCR_URL" envDefault:""`
+	OCRMinConfidence float64 `env:"OCR_MIN_CONFIDENCE" envDefault:"0.65"`
+	LogLevel         string  `env:"LOGGER_LEVEL" envDefault:"debug"`
 
 	AllowedChannelID string   `env:"ALLOWED_CHANNEL_ID" envDefault:""`
 	AdminUserIDs     []string `env:"ADMIN_USER_IDS" envSeparator:"," envDefault:""`
@@ -82,26 +84,43 @@ type Config struct {
 	// otherwise pick their own address and walk straight past the login throttle.
 	WebAdminTrustedProxies []string `env:"WEB_ADMIN_TRUSTED_PROXIES" envSeparator:"," envDefault:""`
 
-	// Rank roles granted automatically after each match. Leave a role empty to
-	// skip that tier; leave them all empty to disable role syncing entirely.
-	TierRoleObsidian string `env:"TIER_ROLE_OBSIDIAN" envDefault:""`
-	TierRoleOnyx     string `env:"TIER_ROLE_ONYX" envDefault:""`
-	TierRoleCarbon   string `env:"TIER_ROLE_CARBON" envDefault:""`
-	TierRoleGraphite string `env:"TIER_ROLE_GRAPHITE" envDefault:""`
+	// Rank roles granted automatically after each match (SS -> F).
+	// Leave a role empty to skip that tier; leave them all empty to disable role syncing.
+	TierRoleSS string `env:"TIER_ROLE_SS" envDefault:""`
+	TierRoleS  string `env:"TIER_ROLE_S" envDefault:""`
+	TierRoleA  string `env:"TIER_ROLE_A" envDefault:""`
+	TierRoleB  string `env:"TIER_ROLE_B" envDefault:""`
+	TierRoleC  string `env:"TIER_ROLE_C" envDefault:""`
+	TierRoleD  string `env:"TIER_ROLE_D" envDefault:""`
+	TierRoleF  string `env:"TIER_ROLE_F" envDefault:""`
 	// TierAnnounceChannelID receives promotion/demotion embeds. When empty, the
 	// channel the match was closed in is used.
 	TierAnnounceChannelID string `env:"TIER_ANNOUNCE_CHANNEL_ID" envDefault:""`
+
+	// MixStageChannelID is the Discord Stage channel (Трибуна) where players
+	// gather for mix drafts. When set, players must be connected to this Stage
+	// to enter the mix pool, and finished/cancelled matches can return players
+	// to it. Leave empty to skip the Stage presence check.
+	MixStageChannelID string `env:"MIX_STAGE_CHANNEL_ID" envDefault:""`
+	// MixVoiceCategoryID is the category under which temporary Team A / Team B
+	// match voice channels are created after a draft finishes. When empty, the
+	// Stage channel's parent category is used; when both are empty, auto-voice
+	// provisioning is disabled.
+	MixVoiceCategoryID string `env:"MIX_VOICE_CATEGORY_ID" envDefault:""`
 }
 
 // TierRoleIDs maps each configured tier to its Discord role ID, skipping tiers
 // that were left unset.
 func (c *Config) TierRoleIDs() map[domain.Tier]string {
-	roles := make(map[domain.Tier]string, 4)
+	roles := make(map[domain.Tier]string, 7)
 	for tier, id := range map[domain.Tier]string{
-		domain.TierObsidian: c.TierRoleObsidian,
-		domain.TierOnyx:     c.TierRoleOnyx,
-		domain.TierCarbon:   c.TierRoleCarbon,
-		domain.TierGraphite: c.TierRoleGraphite,
+		domain.TierSS: c.TierRoleSS,
+		domain.TierS:  c.TierRoleS,
+		domain.TierA:  c.TierRoleA,
+		domain.TierB:  c.TierRoleB,
+		domain.TierC:  c.TierRoleC,
+		domain.TierD:  c.TierRoleD,
+		domain.TierF:  c.TierRoleF,
 	} {
 		if id != "" {
 			roles[tier] = id
@@ -166,8 +185,11 @@ func (c *Config) Validate() error {
 	if c.GuildID == "" {
 		errs = append(errs, errors.New("GUILD_ID is required: slash commands are registered per guild"))
 	}
-	if c.GeminiKey == "" {
-		errs = append(errs, errors.New("GEMINI_KEY is required: screenshot parsing does not work without it"))
+	if c.GeminiKey == "" && c.OCRURL == "" {
+		errs = append(errs, errors.New("GEMINI_KEY or OCR_URL is required: screenshot parsing needs either local OCR or Gemini"))
+	}
+	if c.OCRMinConfidence < 0 || c.OCRMinConfidence > 1 {
+		errs = append(errs, fmt.Errorf("OCR_MIN_CONFIDENCE must be between 0 and 1, got %v", c.OCRMinConfidence))
 	}
 	if c.HTTPTimeoutSec <= 0 {
 		errs = append(errs, fmt.Errorf("HTTP_TIMEOUT_SEC must be positive, got %d", c.HTTPTimeoutSec))

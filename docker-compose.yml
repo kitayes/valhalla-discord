@@ -8,6 +8,7 @@ services:
     depends_on:
       - db
       - ollama
+      - ocr
     env_file:
       - .env
     ports:
@@ -24,6 +25,18 @@ services:
       - REPO_DB_PASSWORD=${REPO_DB_PASSWORD:?REPO_DB_PASSWORD must be set in .env}
       - REPO_DB_NAME=blackwatch_db
       - REPO_DB_SSLMODE=disable
+      - OCR_URL=${OCR_URL:-http://ocr:8090}
+
+  ocr:
+    build:
+      context: ./services/ocr
+      dockerfile: Dockerfile
+    container_name: blackwatch_ocr
+    restart: always
+    environment:
+      - HEROES_DIR=/app/assets/heroes
+    volumes:
+      - ./assets/heroes:/app/assets/heroes:ro
 
   db:
     image: ankane/pgvector:latest

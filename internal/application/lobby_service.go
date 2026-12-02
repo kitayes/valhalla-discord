@@ -2,7 +2,9 @@ package application
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
+	"math/big"
 	"strings"
 	"sync"
 	"time"
@@ -12,7 +14,6 @@ import (
 )
 
 const (
-	lobbyCapacity = 10
 	// inactivityTimeout is how long a player may sit idle before being warned.
 	inactivityTimeout = 45 * time.Minute
 	// inactivityGrace is how much longer they get to react to that warning
@@ -46,18 +47,15 @@ type QueueBanRepository interface {
 	PurgeExpired(ctx context.Context) (int, error)
 }
 
-// LobbyNotifier is a callback to send a message to a Discord user (for inactivity/auto-promote alerts).
+// LobbyNotifier is a callback to send a message to a Discord user (for inactivity alerts).
 type LobbyNotifier func(userID, message string)
 
 // LobbyPlace is where a player ended up after joining.
 type LobbyPlace string
 
 const (
-	// PlaceMain means the player holds one of the lobbyCapacity active slots.
+	// PlaceMain means the player is in the active mix pool.
 	PlaceMain LobbyPlace = "main"
-	// PlaceWaitlist means the player is in the reserve and will be promoted
-	// when a slot frees up.
-	PlaceWaitlist LobbyPlace = "waitlist"
 	// PlaceAlreadyQueued means the player already held a slot and the press was
 	// taken as an activity confirmation. TryAddPlayer never returns it — it is
 	// what the delivery layer records after handling domain.ErrAlreadyQueued.
@@ -78,12 +76,34 @@ func (e *QueueBanError) Error() string {
 
 func (e *QueueBanError) Unwrap() error { return domain.ErrQueueBanned }
 
+// LobbyEntry is a read-only snapshot of a player in the mix pool.
+type LobbyEntry struct {
+	Player       models.Player
+	DiscordID    string
+	Roles        []domain.MixRole
+	JoinedAt     time.Time
+	LastActivity time.Time
+}
+
 type lobbyEntry struct {
 	player       models.Player
-	discordID    string // for ban checks + inactivity alerts
+	discordID    string // for ban checks, draft picks, and inactivity alerts
+	roles        []domain.MixRole
 	joinedAt     time.Time
 	lastActivity time.Time
 	warned       bool // an inactivity warning has already been sent
+}
+
+func (e lobbyEntry) snapshot() LobbyEntry {
+	roles := make([]domain.MixRole, len(e.roles))
+	copy(roles, e.roles)
+	return LobbyEntry{
+		Player:       e.player,
+		DiscordID:    e.discordID,
+		Roles:        roles,
+		JoinedAt:     e.joinedAt,
+		LastActivity: e.lastActivity,
+	}
 }
 
 // notice is a message queued while the lobby mutex is held; it is delivered
@@ -93,12 +113,16 @@ type notice struct {
 	message   string
 }
 
-// LobbyService manages the queue with capacity, waitlist, inactivity, and bans.
+// LobbyService manages the unlimited mix pool, role selections, captain drafts,
+// inactivity tracking, and queue bans.
 type LobbyService struct {
-	mu        sync.RWMutex
-	mainQueue []lobbyEntry // max capacity = lobbyCapacity
-	waitlist  []lobbyEntry // overflow beyond 10
-	isOpen    bool
+	mu          sync.RWMutex
+	mainQueue   []lobbyEntry // unlimited mix pool
+	lastRoles   map[int][]domain.MixRole
+	drafts      map[int]*draft
+	nextDraftID int
+	isOpen      bool
+	coin        func() int // returns 0 or 1; overridable in tests
 
 	logger       Logger
 	matchRepo    LobbyMatchRepository
@@ -113,13 +137,21 @@ type LobbyService struct {
 	matchLiveCallback func(matchID int, capA, capB string, window time.Duration)
 }
 
-// NewLobbyService creates a LobbyService. The repositories are required
-// collaborators, not optional extras: every match-lifecycle method used to open
-// with a nil check that could never fire.
+func cryptoCoin() int {
+	n, err := rand.Int(rand.Reader, big.NewInt(2))
+	if err != nil {
+		return int(time.Now().UnixNano() & 1)
+	}
+	return int(n.Int64())
+}
+
+// NewLobbyService creates a LobbyService.
 func NewLobbyService(logger Logger, matchRepo LobbyMatchRepository, queueBanRepo QueueBanRepository) *LobbyService {
 	return &LobbyService{
-		mainQueue:    make([]lobbyEntry, 0, lobbyCapacity),
-		waitlist:     make([]lobbyEntry, 0),
+		mainQueue:    make([]lobbyEntry, 0, 20),
+		lastRoles:    make(map[int][]domain.MixRole),
+		drafts:       make(map[int]*draft),
+		coin:         cryptoCoin,
 		logger:       logger,
 		matchRepo:    matchRepo,
 		queueBanRepo: queueBanRepo,
@@ -129,7 +161,7 @@ func NewLobbyService(logger Logger, matchRepo LobbyMatchRepository, queueBanRepo
 
 func (l *LobbyService) SetSheetSyncer(syncer func(mmrUpdates map[int]int)) { l.sheetSyncer = syncer }
 
-// SetNotifier installs the sink for inactivity and auto-promotion alerts.
+// SetNotifier installs the sink for inactivity alerts.
 func (l *LobbyService) SetNotifier(n LobbyNotifier) {
 	l.callbackMu.Lock()
 	defer l.callbackMu.Unlock()
@@ -170,22 +202,32 @@ func (l *LobbyService) CloseLobby() {
 	defer l.mu.Unlock()
 	l.isOpen = false
 	l.mainQueue = l.mainQueue[:0]
-	l.waitlist = l.waitlist[:0]
 	l.logger.Info("lobby: closed — all players cleared")
 }
 
-// TryAddPlayer attempts to add a player to the queue.
-//
-// It returns the place the player took, or an error explaining why they were
-// refused: domain.ErrQueueBanned (as *QueueBanError, carrying reason and
-// expiry), domain.ErrLobbyClosed, or domain.ErrAlreadyQueued when the player
-// already held a slot and nothing changed.
+// TryAddPlayer adds a player to the unlimited mix pool using their last chosen
+// roles (or all 5 roles / Fill if they have not picked roles yet).
 func (l *LobbyService) TryAddPlayer(ctx context.Context, player models.Player, discordID string) (LobbyPlace, error) {
+	roles := l.GetLastRoles(player.ID)
+	if len(roles) == 0 {
+		roles = domain.AllMixRoles()
+	}
+	return l.TryAddPlayerWithRoles(ctx, player, discordID, roles)
+}
+
+// TryAddPlayerWithRoles adds a player to the unlimited mix pool with explicit
+// lane roles.
+//
+// It returns PlaceMain, or an error explaining why the join was refused:
+// domain.ErrInvalidRoles, domain.ErrQueueBanned (as *QueueBanError),
+// domain.ErrLobbyClosed, domain.ErrInActiveDraft, or domain.ErrAlreadyQueued.
+func (l *LobbyService) TryAddPlayerWithRoles(ctx context.Context, player models.Player, discordID string, roles []domain.MixRole) (LobbyPlace, error) {
+	normRoles := domain.NormalizeMixRoles(roles)
+	if len(normRoles) == 0 {
+		return "", domain.ErrInvalidRoles
+	}
+
 	// Ban lookup hits the database — keep it outside the lobby lock.
-	//
-	// A failed lookup refuses the join. Letting it through on error meant one
-	// dropped connection was enough for a banned player to re-enter the queue,
-	// and nothing downstream re-checked.
 	banned, err := l.queueBanRepo.IsBanned(ctx, discordID)
 	if err != nil {
 		return "", fmt.Errorf("lobby: cannot verify queue ban for %s: %w", discordID, err)
@@ -201,54 +243,82 @@ func (l *LobbyService) TryAddPlayer(ctx context.Context, player models.Player, d
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	// Authoritative check: callers that test IsOpen() first race against
-	// CloseLobby, and the requeue paths never tested it at all.
 	if !l.isOpen {
 		return "", domain.ErrLobbyClosed
 	}
 
-	now := time.Now()
+	if l.inDraftLocked(player.ID) {
+		return "", domain.ErrInActiveDraft
+	}
 
-	// Prevent duplicates across both queues
 	for _, e := range l.mainQueue {
 		if e.player.ID == player.ID {
 			return "", domain.ErrAlreadyQueued
 		}
 	}
-	for _, e := range l.waitlist {
-		if e.player.ID == player.ID {
-			return "", domain.ErrAlreadyQueued
-		}
+
+	now := time.Now()
+	saved := make([]domain.MixRole, len(normRoles))
+	copy(saved, normRoles)
+	l.lastRoles[player.ID] = saved
+
+	entry := lobbyEntry{
+		player:       player,
+		discordID:    discordID,
+		roles:        normRoles,
+		joinedAt:     now,
+		lastActivity: now,
 	}
 
-	entry := lobbyEntry{player: player, discordID: discordID, joinedAt: now, lastActivity: now}
-
-	if len(l.mainQueue) < lobbyCapacity {
-		l.mainQueue = append(l.mainQueue, entry)
-		l.logger.Info("lobby: player %s (ID: %d) joined main queue (%d/%d)", player.Name, player.ID, len(l.mainQueue), lobbyCapacity)
-		return PlaceMain, nil
-	}
-
-	l.waitlist = append(l.waitlist, entry)
-	l.logger.Info("lobby: player %s (ID: %d) added to waitlist (position %d)", player.Name, player.ID, len(l.waitlist))
-	return PlaceWaitlist, nil
+	l.mainQueue = append(l.mainQueue, entry)
+	l.logger.Info("lobby: player %s (ID: %d) joined mix pool (%d total, roles: %s)",
+		player.Name, player.ID, len(l.mainQueue), domain.FormatMixRolesCompact(normRoles))
+	return PlaceMain, nil
 }
 
-// WaitlistPosition reports the player's 1-based place in the reserve, or 0 when
-// they are not on it.
-func (l *LobbyService) WaitlistPosition(playerID int) int {
+// UpdatePlayerRoles updates the roles of a player already in the pool and
+// refreshes their activity timestamp.
+func (l *LobbyService) UpdatePlayerRoles(playerID int, roles []domain.MixRole) error {
+	normRoles := domain.NormalizeMixRoles(roles)
+	if len(normRoles) == 0 {
+		return domain.ErrInvalidRoles
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	now := time.Now()
+	for i := range l.mainQueue {
+		if l.mainQueue[i].player.ID == playerID {
+			l.mainQueue[i].roles = normRoles
+			l.mainQueue[i].lastActivity = now
+			l.mainQueue[i].warned = false
+			saved := make([]domain.MixRole, len(normRoles))
+			copy(saved, normRoles)
+			l.lastRoles[playerID] = saved
+			l.logger.Info("lobby: player %s (ID: %d) updated roles to %s",
+				l.mainQueue[i].player.Name, playerID, domain.FormatMixRolesCompact(normRoles))
+			return nil
+		}
+	}
+	return domain.ErrNotInLobby
+}
+
+// GetLastRoles returns the roles the player most recently selected, if any.
+func (l *LobbyService) GetLastRoles(playerID int) []domain.MixRole {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	for i, e := range l.waitlist {
-		if e.player.ID == playerID {
-			return i + 1
-		}
+	roles := l.lastRoles[playerID]
+	if len(roles) == 0 {
+		return nil
 	}
-	return 0
+	out := make([]domain.MixRole, len(roles))
+	copy(out, roles)
+	return out
 }
 
-// RemovePlayer removes a player from the main queue and auto-promotes the first
-// waitlist player. It reports whether the player was actually queued.
+// RemovePlayer removes a player from the mix pool. It reports whether the
+// player was actually queued.
 func (l *LobbyService) RemovePlayer(playerID int) bool {
 	l.mu.Lock()
 	notices, removed := l.removePlayerLocked(playerID)
@@ -273,16 +343,22 @@ func (l *LobbyService) dispatch(notices []notice) {
 	}
 }
 
-// ClearAll clears both main queue and waitlist.
+// ClearAll clears every player from the mix pool.
 func (l *LobbyService) ClearAll() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.mainQueue = l.mainQueue[:0]
-	l.waitlist = l.waitlist[:0]
 	l.logger.Info("lobby: all players cleared")
 }
 
-// GetActivePlayers returns all players in the main queue only.
+// PoolSize returns the number of players currently waiting in the mix pool.
+func (l *LobbyService) PoolSize() int {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return len(l.mainQueue)
+}
+
+// GetActivePlayers returns all players currently in the mix pool.
 func (l *LobbyService) GetActivePlayers() []models.Player {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -293,7 +369,47 @@ func (l *LobbyService) GetActivePlayers() []models.Player {
 	return players
 }
 
-// IsPlayerActive checks if a player is in the main queue.
+// GetPoolEntries returns a snapshot of all queued players with their roles.
+func (l *LobbyService) GetPoolEntries() []LobbyEntry {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	out := make([]LobbyEntry, 0, len(l.mainQueue))
+	for _, e := range l.mainQueue {
+		out = append(out, e.snapshot())
+	}
+	return out
+}
+
+// GetPoolByRole returns every queued player who signed up for role.
+func (l *LobbyService) GetPoolByRole(role domain.MixRole) []LobbyEntry {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	out := make([]LobbyEntry, 0, len(l.mainQueue))
+	for _, e := range l.mainQueue {
+		if domain.HasMixRole(e.roles, role) {
+			out = append(out, e.snapshot())
+		}
+	}
+	return out
+}
+
+// RoleCounts returns how many queued players can play each role.
+func (l *LobbyService) RoleCounts() map[domain.MixRole]int {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	counts := make(map[domain.MixRole]int, 5)
+	for _, r := range domain.AllMixRoles() {
+		counts[r] = 0
+	}
+	for _, e := range l.mainQueue {
+		for _, r := range e.roles {
+			counts[r]++
+		}
+	}
+	return counts
+}
+
+// IsPlayerActive checks if a player is currently in the mix pool.
 func (l *LobbyService) IsPlayerActive(playerID int) bool {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -306,7 +422,7 @@ func (l *LobbyService) IsPlayerActive(playerID int) bool {
 }
 
 // UpdateActivity updates the last activity timestamp for a player and clears
-// any pending inactivity warning (for inactivity tracking).
+// any pending inactivity warning.
 func (l *LobbyService) UpdateActivity(playerID int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -318,24 +434,10 @@ func (l *LobbyService) UpdateActivity(playerID int) {
 			return
 		}
 	}
-	for i := range l.waitlist {
-		if l.waitlist[i].player.ID == playerID {
-			l.waitlist[i].lastActivity = now
-			l.waitlist[i].warned = false
-			return
-		}
-	}
 }
 
 // CheckInactivity warns idle players and removes those who ignored the warning.
 // It is driven by RunInactivitySweeper.
-//
-// Timeline for a player who goes quiet at T:
-//
-//	T + inactivityTimeout                   -> warning sent once (warned = true)
-//	T + inactivityTimeout + inactivityGrace -> removed from the queue
-//
-// Any activity resets lastActivity and clears the warning.
 func (l *LobbyService) CheckInactivity() {
 	l.mu.Lock()
 
@@ -346,25 +448,19 @@ func (l *LobbyService) CheckInactivity() {
 	var notices []notice
 	var toRemove []lobbyEntry
 
-	// Both queues are swept: a waitlisted player who went quiet used to sit in
-	// the reserve indefinitely and then get auto-promoted into the main queue
-	// while still AFK, taking a slot from someone who was actually there.
-	for _, queue := range [][]lobbyEntry{l.mainQueue, l.waitlist} {
-		for i := range queue {
-			e := &queue[i]
-			switch {
-			case e.warned && e.lastActivity.Before(kickAfter):
-				// Warned and still silent — remove.
-				toRemove = append(toRemove, *e)
-			case !e.warned && e.lastActivity.Before(warnAfter):
-				e.warned = true
-				notices = append(notices, notice{
-					discordID: e.discordID,
-					message: fmt.Sprintf(
-						"⏰ **%s**, вы всё ещё тут? Подтвердите активность в течение %d минут, нажав кнопку входа в лобби, иначе вы будете удалены.",
-						e.player.Name, int(inactivityGrace.Minutes())),
-				})
-			}
+	for i := range l.mainQueue {
+		e := &l.mainQueue[i]
+		switch {
+		case e.warned && e.lastActivity.Before(kickAfter):
+			toRemove = append(toRemove, *e)
+		case !e.warned && e.lastActivity.Before(warnAfter):
+			e.warned = true
+			notices = append(notices, notice{
+				discordID: e.discordID,
+				message: fmt.Sprintf(
+					"⏰ **%s**, вы всё ещё на миксах? Подтвердите активность в течение %d минут (нажмите кнопку на панели лобби), иначе вы будете удалены из пула.",
+					e.player.Name, int(inactivityGrace.Minutes())),
+			})
 		}
 	}
 
@@ -372,11 +468,10 @@ func (l *LobbyService) CheckInactivity() {
 		l.logger.Info("lobby: kicking inactive player %s (ID: %d)", e.player.Name, e.player.ID)
 		notices = append(notices, notice{
 			discordID: e.discordID,
-			message: fmt.Sprintf("👋 **%s**, вы были удалены из лобби за неактивность (%d+ мин).",
+			message: fmt.Sprintf("👋 **%s**, вы были удалены из пула миксов за неактивность (%d+ мин).",
 				e.player.Name, int(inactivityTimeout.Minutes())),
 		})
-		promoted, _ := l.removePlayerLocked(e.player.ID)
-		notices = append(notices, promoted...)
+		l.removePlayerLocked(e.player.ID)
 	}
 
 	l.mu.Unlock()
@@ -384,9 +479,7 @@ func (l *LobbyService) CheckInactivity() {
 	l.dispatch(notices)
 }
 
-// RunInactivitySweeper drives CheckInactivity until ctx is cancelled. Without a
-// caller the whole inactivity timeline was inert: activity was recorded on every
-// lobby button press and never read.
+// RunInactivitySweeper drives CheckInactivity until ctx is cancelled.
 func (l *LobbyService) RunInactivitySweeper(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
@@ -405,40 +498,12 @@ func (l *LobbyService) RunInactivitySweeper(ctx context.Context, every time.Dura
 	}
 }
 
-// removePlayerLocked removes a player from either queue, promoting the first
-// waitlisted player when a main slot frees up. Must be called with l.mu held.
-// Returns the notices to deliver once the caller has released the lock, and
-// whether the player was queued at all.
+// removePlayerLocked removes a player from the pool. Must be called with l.mu held.
 func (l *LobbyService) removePlayerLocked(playerID int) ([]notice, bool) {
 	for i, e := range l.mainQueue {
 		if e.player.ID == playerID {
 			l.mainQueue = append(l.mainQueue[:i], l.mainQueue[i+1:]...)
-			l.logger.Info("lobby: player %s (ID: %d) left main queue", e.player.Name, playerID)
-
-			if len(l.waitlist) > 0 && len(l.mainQueue) < lobbyCapacity {
-				promoted := l.waitlist[0]
-				l.waitlist = l.waitlist[1:]
-				now := time.Now()
-				promoted.joinedAt = now
-				promoted.lastActivity = now
-				promoted.warned = false
-				l.mainQueue = append(l.mainQueue, promoted)
-				l.logger.Info("lobby: waitlist player %s (ID: %d) auto-promoted to main",
-					promoted.player.Name, promoted.player.ID)
-				return []notice{{
-					discordID: promoted.discordID,
-					message: fmt.Sprintf("🎉 **%s**, вы переведены из резерва в основной состав лобби! Место освободилось.",
-						promoted.player.Name),
-				}}, true
-			}
-			return nil, true
-		}
-	}
-
-	for i, e := range l.waitlist {
-		if e.player.ID == playerID {
-			l.waitlist = append(l.waitlist[:i], l.waitlist[i+1:]...)
-			l.logger.Info("lobby: player %s (ID: %d) left waitlist", e.player.Name, playerID)
+			l.logger.Info("lobby: player %s (ID: %d) left mix pool", e.player.Name, playerID)
 			return nil, true
 		}
 	}
@@ -451,58 +516,68 @@ func (l *LobbyService) QueueBan(ctx context.Context, discordID, reason string, d
 	return l.queueBanRepo.BanPlayer(ctx, discordID, reason, until)
 }
 
-// FormatPlayerList formats the main queue.
+// FormatPlayerList formats the unlimited mix pool with role breakdown.
 func (l *LobbyService) FormatPlayerList() string {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 
 	var sb strings.Builder
 	if len(l.mainQueue) == 0 {
-		sb.WriteString("Пока никто не отметился. Нажмите кнопку, чтобы войти в лобби.")
-	} else {
-		sb.WriteString(fmt.Sprintf("**Активные участники (%d/%d):**\n\n", len(l.mainQueue), lobbyCapacity))
-		for i, e := range l.mainQueue {
-			sb.WriteString(fmt.Sprintf("%d. **%s** (ID: %d)\n", i+1, e.player.Name, e.player.ID))
+		sb.WriteString("Пул пока пуст. Заходите на трибуну и жмите кнопку ниже, чтобы участвовать в миксах!")
+		return sb.String()
+	}
+
+	counts := make(map[domain.MixRole]int, 5)
+	for _, e := range l.mainQueue {
+		for _, r := range e.roles {
+			counts[r]++
 		}
 	}
-	if len(l.waitlist) > 0 {
-		sb.WriteString(fmt.Sprintf("\n**Резерв (%d):**\n", len(l.waitlist)))
-		for i, e := range l.waitlist {
-			sb.WriteString(fmt.Sprintf("%d. **%s** (ID: %d)\n", i+1, e.player.Name, e.player.ID))
-		}
+
+	sb.WriteString(fmt.Sprintf("**Участники в пуле: %d** *(без лимита)*\n", len(l.mainQueue)))
+	roleParts := make([]string, 0, 5)
+	for _, r := range domain.AllMixRoles() {
+		roleParts = append(roleParts, fmt.Sprintf("%s %d", r.Display(), counts[r]))
+	}
+	sb.WriteString(strings.Join(roleParts, " · "))
+	sb.WriteString("\n\n")
+
+	const maxShown = 40
+	shown := len(l.mainQueue)
+	if shown > maxShown {
+		shown = maxShown
+	}
+	for i := 0; i < shown; i++ {
+		e := l.mainQueue[i]
+		sb.WriteString(fmt.Sprintf("%d. **%s** — %s\n", i+1, e.player.Name, domain.FormatMixRolesCompact(e.roles)))
+	}
+	if len(l.mainQueue) > maxShown {
+		sb.WriteString(fmt.Sprintf("\n*… и ещё %d игроков в пуле*", len(l.mainQueue)-maxShown))
 	}
 	return sb.String()
 }
 
-// GetStatusDetail returns detailed lobby status with MMR.
+// GetStatusDetail returns detailed mix pool status with MMR and roles.
 func (l *LobbyService) GetStatusDetail(mmrMap map[int]int) string {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("=== ЛОББИ (%d/%d) ===\n\n", len(l.mainQueue), lobbyCapacity))
+	sb.WriteString(fmt.Sprintf("=== ПУЛ МИКСОВ (%d чел.) ===\n\n", len(l.mainQueue)))
 
 	if len(l.mainQueue) == 0 {
 		sb.WriteString("Пусто.\n")
-	} else {
-		totalMMR := 0
-		for _, e := range l.mainQueue {
-			mmr := mmrMap[e.player.ID]
-			totalMMR += mmr
-			sb.WriteString(fmt.Sprintf("• **%s** — %d MMR\n", e.player.Name, mmr))
-		}
-		avg := totalMMR / len(l.mainQueue)
-		sb.WriteString(fmt.Sprintf("\nСредний MMR: **%d**\n", avg))
+		return sb.String()
 	}
 
-	if len(l.waitlist) > 0 {
-		sb.WriteString(fmt.Sprintf("\n--- РЕЗЕРВ (%d) ---\n", len(l.waitlist)))
-		for i, e := range l.waitlist {
-			mmr := mmrMap[e.player.ID]
-			sb.WriteString(fmt.Sprintf("%d. %s — %d MMR\n", i+1, e.player.Name, mmr))
-		}
+	totalMMR := 0
+	for _, e := range l.mainQueue {
+		mmr := mmrMap[e.player.ID]
+		totalMMR += mmr
+		sb.WriteString(fmt.Sprintf("• **%s** — %d MMR | %s\n", e.player.Name, mmr, domain.FormatMixRolesCompact(e.roles)))
 	}
-
+	avg := totalMMR / len(l.mainQueue)
+	sb.WriteString(fmt.Sprintf("\nСредний MMR пула: **%d**\n", avg))
 	return sb.String()
 }
 
@@ -526,6 +601,10 @@ func (l *LobbyService) GetMatch(ctx context.Context, matchID int) (*models.Lobby
 
 func (l *LobbyService) GetMatchByThreadID(ctx context.Context, threadID string) (*models.LobbyMatch, error) {
 	return l.matchRepo.GetByThreadID(ctx, threadID)
+}
+
+func (l *LobbyService) SaveThreadID(ctx context.Context, matchID int, threadID string) error {
+	return l.matchRepo.SaveThreadID(ctx, matchID, threadID)
 }
 
 func (l *LobbyService) GetPlayerNamesByMatchID(ctx context.Context, matchID int) ([]string, error) {

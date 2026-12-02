@@ -1,6 +1,7 @@
 package discord
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
@@ -75,6 +76,10 @@ func (b *Bot) onBindButton(s *discordgo.Session, i *discordgo.InteractionCreate)
 // where every non-component interaction lands.
 func (b *Bot) onModalSubmit(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	data := i.ModalSubmitData()
+	if strings.HasPrefix(data.CustomID, modalMatchRoomPrefix) {
+		b.handleRoomModalSubmit(s, i)
+		return
+	}
 	if data.CustomID != modalBind {
 		return
 	}
@@ -129,6 +134,30 @@ func modalValue(data discordgo.ModalSubmitInteractionData, customID string) stri
 // Discord expects an answer within three seconds and accepts at most 25 choices.
 func (b *Bot) onAutocomplete(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	data := i.ApplicationCommandData()
+
+	// Route /heroes hero1/hero2/hero3 autocomplete against the local 133-hero catalog.
+	for _, opt := range data.Options {
+		if opt.Focused && (opt.Name == "hero1" || opt.Name == "hero2" || opt.Name == "hero3") {
+			prefix := strings.TrimSpace(opt.StringValue())
+			heroes := SuggestHeroes(prefix, autocompleteLimit)
+			choices := make([]*discordgo.ApplicationCommandOptionChoice, 0, len(heroes))
+			for _, h := range heroes {
+				label := h.Name
+				if len(h.Roles) > 0 {
+					label = fmt.Sprintf("%s (%s)", h.Name, strings.Join(h.Roles, "/"))
+				}
+				choices = append(choices, &discordgo.ApplicationCommandOptionChoice{
+					Name:  label,
+					Value: h.Name,
+				})
+			}
+			b.respond(s, i.Interaction, &discordgo.InteractionResponse{
+				Type: discordgo.InteractionApplicationCommandAutocompleteResult,
+				Data: &discordgo.InteractionResponseData{Choices: choices},
+			})
+			return
+		}
+	}
 
 	var prefix string
 	for _, opt := range data.Options {

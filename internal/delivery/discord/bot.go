@@ -57,10 +57,14 @@ type Bot struct {
 	tierRoleIDs    map[domain.Tier]string
 
 	// discordgo dispatches handlers concurrently, so the caches are guarded.
-	cacheMu           sync.RWMutex
-	threadPlayerCache map[string]cachedThread // threadID -> player names
-	matchPlayerCache  map[int]cachedMatch     // matchID -> player IDs (for requeue)
-	clanCheckCache    map[string]clanVerdict  // userID -> last applied clan verdict
+	cacheMu             sync.RWMutex
+	threadPlayerCache   map[string]cachedThread // threadID -> player names
+	matchPlayerCache    map[int]cachedMatch     // matchID -> player IDs (for requeue)
+	clanCheckCache      map[string]clanVerdict  // userID -> last applied clan verdict
+	draftBoardCache     map[int]draftBoardRef   // draftID -> public Stage draft board message
+	matchVoiceCache     map[int]matchVoicePair  // matchID -> auto-created Team A/B voice channels
+	lobbyPanelChannelID string                  // channel of the live Mix Pool panel
+	lobbyPanelMessageID string                  // message ID of the live Mix Pool panel
 }
 
 // cachedThread and cachedMatch carry an insertion time so entries can be evicted
@@ -102,6 +106,8 @@ func NewBot(cfg *config.Config, services *application.Service, logger applicatio
 		threadPlayerCache: make(map[string]cachedThread),
 		matchPlayerCache:  make(map[int]cachedMatch),
 		clanCheckCache:    make(map[string]clanVerdict),
+		draftBoardCache:   make(map[int]draftBoardRef),
+		matchVoiceCache:   make(map[int]matchVoicePair),
 	}
 }
 
@@ -176,6 +182,8 @@ func (b *Bot) Init() error {
 		b.newUnlinkPlayerCommand(),
 		b.newPlayersCommand(),
 		b.newTopCommand(),
+		b.newDigestCommand(),
+		b.newHeroesCommand(),
 		b.newProfileCommand(),
 		b.newHistoryCommand(),
 		b.newLinkCommand(),
@@ -183,6 +191,7 @@ func (b *Bot) Init() error {
 		b.newTelegramProfileCommand(),
 		b.newUpdateNickCommand(),
 		b.newLobbyCommand(),
+		b.newDraftCommand(),
 		b.newCreateMixCommand(),
 		b.newCreateMatchCommand(),
 		b.newFAQCommand(),
@@ -206,8 +215,14 @@ func (b *Bot) Init() error {
 	// Register lobby button/select handlers
 	b.RegisterQueueHandlers()
 
+	// Register live Stage captain draft handlers
+	b.RegisterDraftHandlers()
+
 	// Register match button handlers (Team A WIN / Team B WIN)
 	b.RegisterMatchHandlers()
+
+	// Register match Room ID modal button handler (🎮 Указать Room ID)
+	b.RegisterRoomHandlers()
 
 	// Register requeue button handler (🔁 Встать в очередь лобби)
 	b.RegisterRequeueHandler()
@@ -421,6 +436,12 @@ func (b *Bot) onInteraction(s *discordgo.Session, i *discordgo.InteractionCreate
 	case "top":
 		b.handleTop(ctx, s, i.Interaction)
 		return
+	case "digest":
+		b.handleDigest(ctx, s, i.Interaction)
+		return
+	case "heroes":
+		b.handleHeroes(ctx, s, i.Interaction)
+		return
 	case "profile":
 		b.handleProfile(ctx, s, i.Interaction)
 		return
@@ -462,6 +483,9 @@ func (b *Bot) onInteraction(s *discordgo.Session, i *discordgo.InteractionCreate
 	// barred from the strictly smaller action of handing the same stakes back.
 	// Queue bans and the lobby controls stay admin-only.
 	switch name {
+	case "draft":
+		b.handleDraftStart(ctx, s, i.Interaction)
+		return
 	case "create_mix":
 		b.handleCreateMix(ctx, s, i.Interaction)
 		return
@@ -591,6 +615,91 @@ func (b *Bot) evictStaleCachesLocked(now time.Time) {
 			delete(b.matchPlayerCache, id)
 		}
 	}
+	for id, entry := range b.draftBoardCache {
+		if now.Sub(entry.at) > matchCacheTTL {
+			delete(b.draftBoardCache, id)
+		}
+	}
+	for id, entry := range b.matchVoiceCache {
+		if now.Sub(entry.at) > matchCacheTTL {
+			delete(b.matchVoiceCache, id)
+		}
+	}
+}
+
+func (b *Bot) setLobbyPanel(channelID, messageID string) {
+	if channelID == "" || messageID == "" {
+		return
+	}
+	b.cacheMu.Lock()
+	defer b.cacheMu.Unlock()
+	b.lobbyPanelChannelID = channelID
+	b.lobbyPanelMessageID = messageID
+}
+
+func (b *Bot) getLobbyPanel() (channelID, messageID string) {
+	b.cacheMu.RLock()
+	defer b.cacheMu.RUnlock()
+	return b.lobbyPanelChannelID, b.lobbyPanelMessageID
+}
+
+func (b *Bot) setDraftBoard(draftID int, ref draftBoardRef) {
+	b.cacheMu.Lock()
+	defer b.cacheMu.Unlock()
+	b.evictStaleCachesLocked(time.Now())
+	b.draftBoardCache[draftID] = ref
+}
+
+func (b *Bot) ensureDraftBoard(draftID int, guildID, channelID, messageID string) {
+	if channelID == "" || messageID == "" {
+		return
+	}
+	b.cacheMu.Lock()
+	defer b.cacheMu.Unlock()
+	if _, exists := b.draftBoardCache[draftID]; !exists {
+		b.draftBoardCache[draftID] = draftBoardRef{
+			guildID:   guildID,
+			channelID: channelID,
+			messageID: messageID,
+			at:        time.Now(),
+		}
+	}
+}
+
+func (b *Bot) getDraftBoard(draftID int) (draftBoardRef, bool) {
+	b.cacheMu.RLock()
+	defer b.cacheMu.RUnlock()
+	ref, ok := b.draftBoardCache[draftID]
+	return ref, ok
+}
+
+func (b *Bot) popDraftBoard(draftID int) (draftBoardRef, bool) {
+	b.cacheMu.Lock()
+	defer b.cacheMu.Unlock()
+	ref, ok := b.draftBoardCache[draftID]
+	delete(b.draftBoardCache, draftID)
+	return ref, ok
+}
+
+func (b *Bot) deleteDraftBoard(draftID int) {
+	b.cacheMu.Lock()
+	defer b.cacheMu.Unlock()
+	delete(b.draftBoardCache, draftID)
+}
+
+func (b *Bot) setMatchVoices(matchID int, pair matchVoicePair) {
+	b.cacheMu.Lock()
+	defer b.cacheMu.Unlock()
+	b.evictStaleCachesLocked(time.Now())
+	b.matchVoiceCache[matchID] = pair
+}
+
+func (b *Bot) popMatchVoices(matchID int) (matchVoicePair, bool) {
+	b.cacheMu.Lock()
+	defer b.cacheMu.Unlock()
+	pair, ok := b.matchVoiceCache[matchID]
+	delete(b.matchVoiceCache, matchID)
+	return pair, ok
 }
 
 func (b *Bot) onMessage(s *discordgo.Session, m *discordgo.MessageCreate) {

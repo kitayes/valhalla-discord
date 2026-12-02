@@ -45,7 +45,8 @@ type Medals struct {
 
 // MatchResult describes a screenshot that was successfully turned into a match.
 type MatchResult struct {
-	MatchID int    `json:"match_id"`
-	MVP     string `json:"mvp,omitempty"` // player name, empty when no medal was read
-	SVP     string `json:"svp,omitempty"`
+	MatchID int            `json:"match_id"`
+	MVP     string         `json:"mvp,omitempty"` // player name, empty when no medal was read
+	SVP     string         `json:"svp,omitempty"`
+	Players []PlayerResult `json:"players,omitempty"`
 }

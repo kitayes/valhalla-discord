@@ -44,6 +44,9 @@ type Match interface {
 	WipePlayerByID(ctx context.Context, id int) error
 	RestorePlayer(ctx context.Context, id int) error
 	RenamePlayer(ctx context.Context, id int, newName string) error
+	SetFavoriteHeroes(ctx context.Context, playerID int, heroes []string) error
+	GetFavoriteHeroes(ctx context.Context, playerID int) ([]string, error)
+	GetFavoriteHeroesBatch(ctx context.Context, playerIDs []int) (map[int][]string, error)
 }
 
 type ProfileLink interface {

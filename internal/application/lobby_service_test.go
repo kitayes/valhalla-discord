@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -46,8 +47,6 @@ func newTestLobby() (*LobbyService, *recorder) {
 	return l, rec
 }
 
-// newTestLobbyWithBanRepo builds a lobby around a specific queue-ban stub. The
-// ban repository is a required collaborator now, so every lobby needs one.
 func newTestLobbyWithBanRepo(repo *banRepoStub) (*LobbyService, *recorder, *banRepoStub) {
 	l := NewLobbyService(nopLogger{}, nil, repo)
 	rec := newRecorder()
@@ -62,59 +61,76 @@ func addPlayers(t *testing.T, l *LobbyService, n int) {
 		if err != nil {
 			t.Fatalf("player %d rejected: %v", i, err)
 		}
-		if place == "" {
-			t.Fatalf("player %d got no place", i)
+		if place != PlaceMain {
+			t.Fatalf("player %d got place %q, want %q", i, place, PlaceMain)
 		}
 	}
 }
 
-func name(id int) string      { return "player" + string(rune('A'+id-1)) }
-func discordID(id int) string { return "discord-" + name(id) }
+func name(id int) string      { return fmt.Sprintf("player-%02d", id) }
+func discordID(id int) string { return fmt.Sprintf("discord-%02d", id) }
 
-// backdate rewinds a player's last activity to simulate an idle player, in
-// whichever queue they are sitting.
 func backdate(l *LobbyService, playerID int, d time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for _, queue := range [][]lobbyEntry{l.mainQueue, l.waitlist} {
-		for i := range queue {
-			if queue[i].player.ID == playerID {
-				queue[i].lastActivity = time.Now().Add(-d)
-				return
-			}
+	for i := range l.mainQueue {
+		if l.mainQueue[i].player.ID == playerID {
+			l.mainQueue[i].lastActivity = time.Now().Add(-d)
+			return
 		}
 	}
 }
 
-// isWaitlisted reports whether a player is sitting in the reserve.
-func isWaitlisted(l *LobbyService, playerID int) bool {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-	for _, e := range l.waitlist {
-		if e.player.ID == playerID {
-			return true
-		}
-	}
-	return false
-}
-
-func TestTryAddPlayerFillsMainThenWaitlist(t *testing.T) {
+func TestPoolIsUnlimitedBeyondTenPlayers(t *testing.T) {
 	l, _ := newTestLobby()
-	addPlayers(t, l, lobbyCapacity)
+	addPlayers(t, l, 28)
 
-	if got := len(l.GetActivePlayers()); got != lobbyCapacity {
-		t.Fatalf("main queue holds %d players, want %d", got, lobbyCapacity)
+	if got := len(l.GetActivePlayers()); got != 28 {
+		t.Fatalf("pool holds %d players, want 28 (no 10-player cap)", got)
+	}
+	if !l.IsPlayerActive(28) {
+		t.Error("28th player must be active in the unlimited pool")
+	}
+}
+
+func TestPoolRoleSelectionUpdateAndFiltering(t *testing.T) {
+	l, _ := newTestLobby()
+
+	if _, err := l.TryAddPlayerWithRoles(context.Background(), models.Player{ID: 1, Name: "Jgl"}, "d1", nil); !errors.Is(err, domain.ErrInvalidRoles) {
+		t.Fatalf("empty roles returned %v, want ErrInvalidRoles", err)
 	}
 
-	place, err := l.TryAddPlayer(context.Background(), models.Player{ID: 99, Name: "overflow"}, "discord-overflow")
-	if err != nil {
-		t.Fatalf("11th player rejected: %v", err)
+	if _, err := l.TryAddPlayerWithRoles(context.Background(), models.Player{ID: 1, Name: "Jgl"}, "d1", []domain.MixRole{domain.RoleJungle, domain.RoleEXP}); err != nil {
+		t.Fatalf("join failed: %v", err)
 	}
-	if place != PlaceWaitlist {
-		t.Errorf("11th player went to %q, want waitlist", place)
+	if _, err := l.TryAddPlayerWithRoles(context.Background(), models.Player{ID: 2, Name: "Fill"}, "d2", domain.AllMixRoles()); err != nil {
+		t.Fatalf("join failed: %v", err)
 	}
-	if l.IsPlayerActive(99) {
-		t.Error("waitlisted player must not count as active")
+
+	counts := l.RoleCounts()
+	if counts[domain.RoleJungle] != 2 || counts[domain.RoleEXP] != 2 || counts[domain.RoleMid] != 1 {
+		t.Fatalf("unexpected role counts: %+v", counts)
+	}
+	if got := len(l.GetPoolByRole(domain.RoleMid)); got != 1 {
+		t.Fatalf("GetPoolByRole(mid) = %d, want 1", got)
+	}
+
+	if err := l.UpdatePlayerRoles(1, []domain.MixRole{domain.RoleRoam}); err != nil {
+		t.Fatalf("UpdatePlayerRoles failed: %v", err)
+	}
+	counts = l.RoleCounts()
+	if counts[domain.RoleJungle] != 1 || counts[domain.RoleRoam] != 2 {
+		t.Fatalf("role counts after update = %+v", counts)
+	}
+
+	// Re-joining with TryAddPlayer after leaving restores the player's last roles.
+	l.RemovePlayer(1)
+	if _, err := l.TryAddPlayer(context.Background(), models.Player{ID: 1, Name: "Jgl"}, "d1"); err != nil {
+		t.Fatalf("rejoin failed: %v", err)
+	}
+	entries := l.GetPoolByRole(domain.RoleRoam)
+	if len(entries) != 2 {
+		t.Fatalf("expected player 1 to restore Roam role on rejoin, got %d roamers", len(entries))
 	}
 }
 
@@ -144,29 +160,10 @@ func TestTryAddPlayerRejectedWhenLobbyClosed(t *testing.T) {
 	}
 }
 
-func TestRemovePlayerPromotesFromWaitlist(t *testing.T) {
-	l, rec := newTestLobby()
-	addPlayers(t, l, lobbyCapacity)
-	l.TryAddPlayer(context.Background(), models.Player{ID: 99, Name: "reserve"}, "discord-reserve")
-
-	l.RemovePlayer(1)
-
-	if !l.IsPlayerActive(99) {
-		t.Error("waitlisted player was not promoted into the freed slot")
-	}
-	if got := len(l.GetActivePlayers()); got != lobbyCapacity {
-		t.Errorf("main queue holds %d after promotion, want %d", got, lobbyCapacity)
-	}
-	if rec.count("discord-reserve") != 1 {
-		t.Errorf("promoted player got %d notifications, want 1", rec.count("discord-reserve"))
-	}
-}
-
 func TestCheckInactivityWarnsOnceThenKicks(t *testing.T) {
 	l, rec := newTestLobby()
 	addPlayers(t, l, 2)
 
-	// Idle past the warning threshold but still inside the grace period.
 	backdate(l, 1, inactivityTimeout+time.Second)
 	l.CheckInactivity()
 
@@ -177,7 +174,6 @@ func TestCheckInactivityWarnsOnceThenKicks(t *testing.T) {
 		t.Fatal("player kicked before the grace period elapsed")
 	}
 
-	// Running again without new activity must not re-warn.
 	l.CheckInactivity()
 	if rec.count(discordID(1)) != 1 {
 		t.Errorf("warning repeated: %d notifications", rec.count(discordID(1)))
@@ -186,7 +182,6 @@ func TestCheckInactivityWarnsOnceThenKicks(t *testing.T) {
 		t.Fatal("player kicked while still inside the grace period")
 	}
 
-	// Past warning + grace: the player must actually be removed.
 	backdate(l, 1, inactivityTimeout+inactivityGrace+time.Second)
 	l.CheckInactivity()
 
@@ -211,7 +206,6 @@ func TestUpdateActivityCancelsPendingWarning(t *testing.T) {
 		t.Fatalf("expected a warning, got %d", rec.count(discordID(1)))
 	}
 
-	// The player reacts; the kick must be cancelled.
 	l.UpdateActivity(1)
 	l.CheckInactivity()
 
@@ -223,60 +217,6 @@ func TestUpdateActivityCancelsPendingWarning(t *testing.T) {
 	}
 }
 
-func TestCheckInactivityPromotesReplacement(t *testing.T) {
-	l, rec := newTestLobby()
-	addPlayers(t, l, lobbyCapacity)
-	l.TryAddPlayer(context.Background(), models.Player{ID: 99, Name: "reserve"}, "discord-reserve")
-
-	backdate(l, 1, inactivityTimeout+inactivityGrace+time.Second)
-	l.CheckInactivity() // warns
-	backdate(l, 1, inactivityTimeout+inactivityGrace+time.Second)
-	l.CheckInactivity() // kicks
-
-	if l.IsPlayerActive(1) {
-		t.Fatal("idle player was not kicked")
-	}
-	if !l.IsPlayerActive(99) {
-		t.Error("reserve player did not take the freed slot")
-	}
-	if rec.count("discord-reserve") == 0 {
-		t.Error("promoted player was not notified")
-	}
-}
-
-// An idle player in the reserve must be swept too. Otherwise they linger there
-// indefinitely and get auto-promoted into the main queue while still AFK,
-// taking the slot from someone who is actually around.
-func TestCheckInactivityKicksIdleWaitlistPlayer(t *testing.T) {
-	l, rec := newTestLobby()
-	addPlayers(t, l, lobbyCapacity)
-	l.TryAddPlayer(context.Background(), models.Player{ID: 99, Name: "reserve"}, "discord-reserve")
-
-	if !isWaitlisted(l, 99) {
-		t.Fatal("setup: player 99 is not in the waitlist")
-	}
-
-	backdate(l, 99, inactivityTimeout+time.Second)
-	l.CheckInactivity() // warns
-
-	if rec.count("discord-reserve") != 1 {
-		t.Fatalf("expected one warning for the reserve player, got %d", rec.count("discord-reserve"))
-	}
-	if !isWaitlisted(l, 99) {
-		t.Fatal("reserve player dropped before the grace period elapsed")
-	}
-
-	backdate(l, 99, inactivityTimeout+inactivityGrace+time.Second)
-	l.CheckInactivity() // kicks
-
-	if isWaitlisted(l, 99) {
-		t.Error("idle reserve player was never removed from the waitlist")
-	}
-	if l.IsPlayerActive(99) {
-		t.Error("idle reserve player was promoted instead of removed")
-	}
-}
-
 func TestConcurrentQueueAccessIsRaceFree(t *testing.T) {
 	l, _ := newTestLobby()
 
@@ -285,9 +225,12 @@ func TestConcurrentQueueAccessIsRaceFree(t *testing.T) {
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()
-			l.TryAddPlayer(context.Background(), models.Player{ID: id, Name: "p"}, "discord")
+			_, _ = l.TryAddPlayerWithRoles(context.Background(), models.Player{ID: id, Name: "p"}, fmt.Sprintf("d-%d", id), []domain.MixRole{domain.RoleMid})
+			_ = l.UpdatePlayerRoles(id, []domain.MixRole{domain.RoleJungle, domain.RoleRoam})
 			l.UpdateActivity(id)
 			l.GetActivePlayers()
+			l.GetPoolEntries()
+			l.RoleCounts()
 			l.FormatPlayerList()
 			l.IsPlayerActive(id)
 			l.RemovePlayer(id)

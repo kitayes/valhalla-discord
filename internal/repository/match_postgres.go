@@ -241,7 +241,7 @@ func (r *MatchPostgres) Exists(ctx context.Context, fileHash, matchSignature str
 
 func (r *MatchPostgres) GetAllAfter(ctx context.Context, date time.Time) ([]models.Match, error) {
 	query := `
-		SELECT m.id, m.created_at, pr.player_name, pr.result, pr.kills, pr.deaths, pr.assists, pr.player_id
+		SELECT m.id, m.created_at, pr.player_name, pr.result, pr.kills, pr.deaths, pr.assists, pr.player_id, COALESCE(pr.champion, '')
 		FROM matches m
 		JOIN player_results pr ON m.id = pr.match_id
 		WHERE m.created_at >= $1 AND m.is_deleted = FALSE AND pr.is_deleted = FALSE
@@ -257,7 +257,7 @@ func (r *MatchPostgres) GetAllAfter(ctx context.Context, date time.Time) ([]mode
 		var id int
 		var createdAt time.Time
 		var pr models.PlayerResult
-		if err := rows.Scan(&id, &createdAt, &pr.PlayerName, &pr.Result, &pr.Kills, &pr.Deaths, &pr.Assists, &pr.PlayerID); err != nil {
+		if err := rows.Scan(&id, &createdAt, &pr.PlayerName, &pr.Result, &pr.Kills, &pr.Deaths, &pr.Assists, &pr.PlayerID, &pr.Champion); err != nil {
 			continue
 		}
 		if _, ok := matchesMap[id]; !ok {
@@ -559,18 +559,18 @@ func (r *MatchPostgres) batchInsertPlayerResults(
 		return nil
 	}
 	query := `INSERT INTO player_results 
-              (match_id, player_id, player_name, result, kills, deaths, assists) 
+              (match_id, player_id, player_name, result, kills, deaths, assists, champion) 
               VALUES `
 
-	values := make([]interface{}, 0, len(players)*7)
+	values := make([]interface{}, 0, len(players)*8)
 	placeholders := make([]string, 0, len(players))
 
 	for i, p := range players {
-		offset := i * 7
+		offset := i * 8
 		placeholders = append(placeholders,
-			fmt.Sprintf("($%d, $%d, $%d, $%d, $%d, $%d, $%d)",
+			fmt.Sprintf("($%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d)",
 				offset+1, offset+2, offset+3, offset+4,
-				offset+5, offset+6, offset+7))
+				offset+5, offset+6, offset+7, offset+8))
 
 		values = append(values,
 			matchID,
@@ -579,7 +579,8 @@ func (r *MatchPostgres) batchInsertPlayerResults(
 			p.Result,
 			p.Kills,
 			p.Deaths,
-			p.Assists)
+			p.Assists,
+			strings.TrimSpace(p.Champion))
 	}
 
 	query += strings.Join(placeholders, ", ")
@@ -1081,4 +1082,96 @@ func (r *MatchPostgres) GetPlayerByDiscordID(ctx context.Context, discordID stri
 		return 0, "", fmt.Errorf("failed to get player by discord_id %s: %w", discordID, err)
 	}
 	return id, name, nil
+}
+
+// SetFavoriteHeroes stores up to 3 signature MLBB heroes for a player.
+func (r *MatchPostgres) SetFavoriteHeroes(ctx context.Context, playerID int, heroes []string) error {
+	clean := make([]string, 0, len(heroes))
+	seen := make(map[string]bool, len(heroes))
+	for _, h := range heroes {
+		trimmed := strings.TrimSpace(h)
+		if trimmed == "" {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		clean = append(clean, trimmed)
+		if len(clean) >= 3 {
+			break
+		}
+	}
+	joined := strings.Join(clean, ",")
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE players SET favorite_heroes = $1 WHERE id = $2 AND is_deleted = FALSE`,
+		joined, playerID,
+	)
+	if err != nil {
+		return fmt.Errorf("failed to set favorite heroes for player %d: %w", playerID, err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return fmt.Errorf("player %d: %w", playerID, domain.ErrPlayerNotFound)
+	}
+	return nil
+}
+
+// GetFavoriteHeroes returns a player's saved signature heroes.
+func (r *MatchPostgres) GetFavoriteHeroes(ctx context.Context, playerID int) ([]string, error) {
+	var raw string
+	err := r.db.QueryRowContext(ctx,
+		`SELECT COALESCE(favorite_heroes, '') FROM players WHERE id = $1 AND is_deleted = FALSE`,
+		playerID,
+	).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get favorite heroes for player %d: %w", playerID, err)
+	}
+	return splitHeroList(raw), nil
+}
+
+// GetFavoriteHeroesBatch fetches signature heroes for multiple players in one query.
+func (r *MatchPostgres) GetFavoriteHeroesBatch(ctx context.Context, playerIDs []int) (map[int][]string, error) {
+	if len(playerIDs) == 0 {
+		return map[int][]string{}, nil
+	}
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, COALESCE(favorite_heroes, '') FROM players WHERE id = ANY($1) AND is_deleted = FALSE`,
+		pq.Array(playerIDs),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query favorite heroes batch: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck // best-effort cleanup
+
+	out := make(map[int][]string, len(playerIDs))
+	for rows.Next() {
+		var id int
+		var raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return nil, fmt.Errorf("failed to scan favorite heroes: %w", err)
+		}
+		if list := splitHeroList(raw); len(list) > 0 {
+			out[id] = list
+		}
+	}
+	return out, rows.Err()
+}
+
+func splitHeroList(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if s := strings.TrimSpace(p); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }

@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	maxImageWidth = 1000
-	jpegQuality   = 75
+	maxImageWidth = 1920
+	jpegQuality   = 90
 )
 
 type ImageProcessor struct{}

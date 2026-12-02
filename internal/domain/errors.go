@@ -30,6 +30,18 @@ var (
 	// ErrAlreadyQueued reports that the player already holds a place in the
 	// queue, so the request was a no-op rather than a failure.
 	ErrAlreadyQueued = errors.New("player is already in the queue")
+	// ErrInvalidRoles reports that a mix join or role update had no valid roles.
+	ErrInvalidRoles = errors.New("at least one valid role is required")
+
+	// Captain draft errors.
+	ErrSameCaptain   = errors.New("both captains cannot be the same player")
+	ErrNotInLobby    = errors.New("player is not in the mix pool")
+	ErrInActiveDraft = errors.New("player is already in an active draft")
+	ErrDraftNotFound = errors.New("draft not found")
+	ErrDraftComplete = errors.New("draft is already complete")
+	ErrNotCaptain    = errors.New("only draft captains may pick")
+	ErrNotYourTurn   = errors.New("it is not your turn to pick")
+	ErrNothingToUndo = errors.New("there are no picks to undo")
 
 	// ErrMatchNotActive reports that the match exists but has already been
 	// closed or cancelled, so a lifecycle action that needs an ACTIVE match

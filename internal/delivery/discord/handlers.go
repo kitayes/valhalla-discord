@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 
+	"blackwatch/internal/application"
 	"blackwatch/internal/domain"
 	"blackwatch/internal/models"
 
@@ -16,7 +18,7 @@ import (
 )
 
 func (b *Bot) handleTop(ctx context.Context, s *discordgo.Session, i *discordgo.Interaction) {
-	sortBy := "kda"
+	sortBy := "mmr"
 	options := i.ApplicationCommandData().Options
 	if len(options) > 0 {
 		sortBy = options[0].StringValue()
@@ -33,41 +35,262 @@ func (b *Bot) handleTop(ctx context.Context, s *discordgo.Session, i *discordgo.
 		return
 	}
 
+	playerIDs := make([]int, len(stats))
+	for idx, p := range stats {
+		playerIDs[idx] = p.ID
+	}
+	mmrs, err := b.services.Lobby.GetPlayerMMRsBatch(ctx, playerIDs)
+	if err != nil {
+		b.logger.Warn("top: failed to load batch MMRs: %v", err)
+		mmrs = map[int]int{}
+	}
+	streaks, err := b.services.MatchService.GetBatchStreaks(ctx)
+	if err != nil {
+		b.logger.Warn("top: failed to load batch streaks: %v", err)
+		streaks = map[int]int{}
+	}
+
+	if strings.EqualFold(sortBy, "mmr") {
+		sort.Slice(stats, func(a, b int) bool {
+			ma, mb := mmrOrBase(mmrs, stats[a].ID), mmrOrBase(mmrs, stats[b].ID)
+			if ma != mb {
+				return ma > mb
+			}
+			wra, wrb := calculateWinRate(stats[a]), calculateWinRate(stats[b])
+			if wra != wrb {
+				return wra > wrb
+			}
+			return calculateKDA(stats[a].Kills, stats[a].Deaths, stats[a].Assists) >
+				calculateKDA(stats[b].Kills, stats[b].Deaths, stats[b].Assists)
+		})
+	}
+
 	topCount := topPlayersLimit
 	if len(stats) < topCount {
 		topCount = len(stats)
 	}
 
 	var sb strings.Builder
+	cardRows := make([]LeaderboardRow, 0, topCount)
 	for idx, p := range stats[:topCount] {
 		medal := getMedalEmoji(idx)
 		wr := calculateWinRate(p)
 		kda := calculateKDA(p.Kills, p.Deaths, p.Assists)
+		mmr := mmrOrBase(mmrs, p.ID)
+		tier := domain.DetermineTier(mmr)
+		tierDot := tierEmoji(tier)
+		st := streaks[p.ID]
 
-		sb.WriteString(fmt.Sprintf("%s %s — WR: `%.0f%%` | KDA: `%.2f` (%d игр)",
-			medal, p.Name, wr, kda, p.Matches))
+		if strings.EqualFold(sortBy, "mmr") {
+			sb.WriteString(fmt.Sprintf("%s %s **%s** — **`%d MMR`** (`%s`) · WR `%.0f%%` · KDA `%.2f` (%d игр)",
+				medal, tierDot, p.Name, mmr, tier, wr, kda, p.Matches))
+		} else {
+			sb.WriteString(fmt.Sprintf("%s %s — WR: `%.0f%%` | KDA: `%.2f` | `%d MMR` (%d игр)",
+				medal, p.Name, wr, kda, mmr, p.Matches))
+		}
 		if p.MVP > 0 {
 			sb.WriteString(fmt.Sprintf(" 🏅×%d", p.MVP))
 		}
+		if st >= 3 {
+			sb.WriteString(fmt.Sprintf(" 🔥%dW", st))
+		}
 		sb.WriteString("\n")
+
+		cardRows = append(cardRows, LeaderboardRow{
+			Rank:    idx + 1,
+			Name:    p.Name,
+			Tier:    tier,
+			MMR:     mmr,
+			WinRate: wr,
+			KDA:     kda,
+			Matches: p.Matches,
+			MVP:     p.MVP,
+			Streak:  st,
+		})
 	}
 
-	title := "Таблица лидеров (по KDA)"
-	if sortBy == "winrate" {
-		title = "Таблица лидеров (по Винрейту)"
+	title := "🏆 Таблица лидеров — Рейтинг MMR"
+	cardTitle := "ТОП-10 — РЕЙТИНГ MMR"
+	switch strings.ToLower(sortBy) {
+	case "kda":
+		title = "🏆 Таблица лидеров (по KDA)"
+		cardTitle = "ТОП-10 — ПО KDA"
+	case "winrate":
+		title = "🏆 Таблица лидеров (по Винрейту)"
+		cardTitle = "ТОП-10 — ПО ВИНРЕЙТУ"
 	}
 
 	embed := &discordgo.MessageEmbed{
 		Title:       title,
 		Description: sb.String(),
 		Color:       colorGold,
-		Footer:      &discordgo.MessageEmbedFooter{Text: "Valhalla Ranked Season"},
+		Footer:      &discordgo.MessageEmbedFooter{Text: "Valhalla Ranked Season · Тиры SS → F · 🔥 = серия 3+ побед"},
+	}
+
+	var files []*discordgo.File
+	if pngBytes, err := RenderLeaderboardCard(LeaderboardCardData{
+		Title:    cardTitle,
+		Subtitle: fmt.Sprintf("Всего игроков в рейтинге: %d", len(stats)),
+		Rows:     cardRows,
+	}); err != nil {
+		b.logger.Warn("top: failed to render leaderboard PNG: %v", err)
+	} else {
+		embed.Image = &discordgo.MessageEmbedImage{URL: "attachment://leaderboard.png"}
+		files = []*discordgo.File{{
+			Name:        "leaderboard.png",
+			ContentType: "image/png",
+			Reader:      bytes.NewReader(pngBytes),
+		}}
+	}
+
+	b.respond(s, i, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{
+			Embeds: []*discordgo.MessageEmbed{embed},
+			Files:  files,
+		},
+	})
+}
+
+func mmrOrBase(mmrs map[int]int, playerID int) int {
+	if v, ok := mmrs[playerID]; ok && v > 0 {
+		return v
+	}
+	return domain.BaseMMR
+}
+
+func tierEmoji(t domain.Tier) string {
+	switch t {
+	case domain.TierSS:
+		return "🏆"
+	case domain.TierS:
+		return "🟣"
+	case domain.TierA:
+		return "🔵"
+	case domain.TierB:
+		return "🟢"
+	case domain.TierC:
+		return "⚪"
+	case domain.TierD:
+		return "🟠"
+	case domain.TierF:
+		return "🔴"
+	default:
+		return "▫️"
+	}
+}
+
+func (b *Bot) handleDigest(ctx context.Context, s *discordgo.Session, i *discordgo.Interaction) {
+	digest, err := b.services.MatchService.GetWeeklyDigest(ctx)
+	if err != nil {
+		b.reportFailure(s, i, "digest", "⚠️ Не удалось собрать еженедельный дайджест.", err)
+		return
+	}
+
+	if digest.TotalMatches == 0 {
+		b.respondMessage(s, i, "📭 За последние 7 дней матчей ещё не было. Собирайтесь на Трибуну!", false)
+		return
+	}
+
+	var fields []*discordgo.MessageEmbedField
+	if digest.PlayerOfWeek != nil {
+		fields = append(fields, &discordgo.MessageEmbedField{
+			Name:   "🏆 Игрок недели",
+			Value:  fmt.Sprintf("**%s** — %s", digest.PlayerOfWeek.Name, digest.PlayerOfWeek.Summary),
+			Inline: false,
+		})
+	}
+	if digest.MVPMachine != nil {
+		fields = append(fields, &discordgo.MessageEmbedField{
+			Name:   "👑 MVP-машина недели",
+			Value:  fmt.Sprintf("**%s** — %s", digest.MVPMachine.Name, digest.MVPMachine.Summary),
+			Inline: true,
+		})
+	}
+	if digest.BestSingleGame != nil {
+		fields = append(fields, &discordgo.MessageEmbedField{
+			Name:   "🩸 Лучшая катка недели",
+			Value:  fmt.Sprintf("**%s** — %s", digest.BestSingleGame.Name, digest.BestSingleGame.Summary),
+			Inline: true,
+		})
+	}
+	if digest.TopHero != nil {
+		fields = append(fields, &discordgo.MessageEmbedField{
+			Name:   "🎭 Самый популярный герой",
+			Value:  fmt.Sprintf("**%s** — %d игр (WR `%.0f%%`)", digest.TopHero.Name, digest.TopHero.Matches, digest.TopHero.WinRate()),
+			Inline: true,
+		})
+	}
+	if digest.TiltOfWeek != nil {
+		fields = append(fields, &discordgo.MessageEmbedField{
+			Name:   "🧊 Тильт недели",
+			Value:  fmt.Sprintf("**%s** — %s", digest.TiltOfWeek.Name, digest.TiltOfWeek.Summary),
+			Inline: false,
+		})
+	}
+
+	embed := &discordgo.MessageEmbed{
+		Title: "📰 Дайджест недели — Valhalla Mix League",
+		Description: fmt.Sprintf("За последние **%d дней** сыграно **%d матчей**, участвовало **%d игроков**.",
+			digest.PeriodDays, digest.TotalMatches, digest.UniquePlayers),
+		Color:  colorGold,
+		Fields: fields,
+		Footer: &discordgo.MessageEmbedFooter{Text: "Valhalla Community · Итоги недели"},
 	}
 
 	b.respond(s, i, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{Embeds: []*discordgo.MessageEmbed{embed}},
 	})
+}
+
+func (b *Bot) handleHeroes(ctx context.Context, s *discordgo.Session, i *discordgo.Interaction) {
+	id, name, ok := b.callerProfile(s, i)
+	if !ok {
+		return
+	}
+
+	data := i.ApplicationCommandData()
+	var chosen []string
+	seen := make(map[string]bool, 3)
+
+	for _, optName := range []string{"hero1", "hero2", "hero3"} {
+		opt, exists := commandOption(data, optName)
+		if !exists {
+			continue
+		}
+		raw := strings.TrimSpace(opt.StringValue())
+		if raw == "" {
+			continue
+		}
+		hero, found := FindHero(raw)
+		if !found {
+			b.respondMessage(s, i, fmt.Sprintf(
+				"⚠️ Герой **%s** не найден в базе MLBB (%d героев). Выберите героя из подсказок автодополнения.",
+				raw, HeroCatalogCount()), true)
+			return
+		}
+		key := strings.ToLower(hero.Name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		chosen = append(chosen, hero.Name)
+	}
+
+	if len(chosen) == 0 {
+		b.respondMessage(s, i, "⚠️ Укажите хотя бы одного героя.", true)
+		return
+	}
+
+	if err := b.services.MatchService.SetFavoriteHeroes(ctx, id, chosen); err != nil {
+		b.reportFailure(s, i, "heroes", "⚠️ Не удалось сохранить любимых героев. Попробуйте позже.", err)
+		return
+	}
+
+	b.respondMessage(s, i, fmt.Sprintf(
+		"⭐ **%s**, ваши любимые герои обновлены: **%s**\nТеперь они отображаются портретами в `/profile` и видны капитанам на драфте!",
+		name, strings.Join(chosen, " · ")), true)
 }
 
 // resolveTargetPlayer works out whose profile a command is asking about.
@@ -136,88 +359,239 @@ func (b *Bot) handleProfile(ctx context.Context, s *discordgo.Session, i *discor
 	kda := calculateKDA(p.Kills, p.Deaths, p.Assists)
 	color := getColorByWinRate(wr)
 
+	insights, insErr := b.services.MatchService.GetPlayerInsights(ctx, id)
+	if insErr != nil {
+		b.logger.Warn("profile: failed to compute insights for player %d: %v", id, insErr)
+		insights = &application.PlayerInsights{}
+	}
+
+	mmr := domain.BaseMMR
+	if mmrs, err := b.services.Lobby.GetPlayerMMRsBatch(ctx, []int{id}); err == nil {
+		mmr = mmrOrBase(mmrs, id)
+	} else {
+		b.logger.Warn("profile: failed to read MMR for player %d: %v", id, err)
+	}
+	tier := domain.DetermineTier(mmr)
+
+	// Load up to 15 recent MMR shifts for the PNG sparkline and profile footer.
+	history, histErr := b.services.Lobby.GetMMRHistory(ctx, id, 15)
+	if histErr != nil {
+		b.logger.Warn("profile: failed to read MMR history for player %d: %v", id, histErr)
+	}
+
 	embed := &discordgo.MessageEmbed{
 		Title: fmt.Sprintf("Профиль: %s (ID: %d)", p.Name, id),
 		Color: color,
 		Fields: []*discordgo.MessageEmbedField{
-			{Name: "Матчей", Value: fmt.Sprintf("%d", p.Matches), Inline: true},
+			{Name: "Рейтинг", Value: fmt.Sprintf("**%d** MMR — %s", mmr, domain.FormatTierDisplay(tier)), Inline: false},
+			{Name: "Матчей", Value: fmt.Sprintf("%d (%dW / %dL)", p.Matches, p.Wins, p.Losses), Inline: true},
 			{Name: "Винрейт", Value: fmt.Sprintf("%.1f%%", wr), Inline: true},
-			{Name: "KDA", Value: fmt.Sprintf("%.2f", kda), Inline: true},
-			{Name: "Статистика", Value: fmt.Sprintf("⚔️ K: %d | 💀 D: %d | 🤝 A: %d", p.Kills, p.Deaths, p.Assists), Inline: false},
-			{Name: "Результаты", Value: fmt.Sprintf("✅ Побед: %d | ❌ Поражений: %d", p.Wins, p.Losses), Inline: false},
-			{Name: "Медали (сезон)", Value: fmt.Sprintf("🏅 MVP: %d | 🥈 SVPG: %d", p.MVP, p.SVP), Inline: false},
+			{Name: "KDA", Value: fmt.Sprintf("%.2f (`%d/%d/%d`)", kda, p.Kills, p.Deaths, p.Assists), Inline: true},
 		},
 	}
 
-	// Rating and its recent movement. The profile used to show kills and a
-	// win rate but never the number a ranked ladder is actually about, because
-	// current_mmr was a single overwritten column with no past to read.
-	b.appendMMRFields(ctx, embed, id)
+	// Streak, Form, Rivalry & Achievements
+	if len(insights.RecentForm) > 0 {
+		var formSB strings.Builder
+		for _, won := range insights.RecentForm {
+			if won {
+				formSB.WriteString("🟩")
+			} else {
+				formSB.WriteString("🟥")
+			}
+		}
+		if insights.BountyTarget() {
+			formSB.WriteString(fmt.Sprintf("  🎯 **BOUNTY: %dW подряд!**", insights.CurrentStreak))
+		} else if insights.OnFire() {
+			formSB.WriteString(fmt.Sprintf("  🔥 **ON FIRE (%dW)**", insights.CurrentStreak))
+		} else if insights.CurrentStreak <= -3 {
+			formSB.WriteString(fmt.Sprintf("  🧊 **%dL подряд**", -insights.CurrentStreak))
+		}
+		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+			Name:   "Форма",
+			Value:  formSB.String(),
+			Inline: false,
+		})
+	}
+
+	if insights.BestDuo != nil || insights.Nemesis != nil {
+		var rivLines []string
+		if insights.BestDuo != nil {
+			rivLines = append(rivLines, fmt.Sprintf("🤝 **Лучший дуо:** %s — `%.0f%%` (%dW-%dL)",
+				insights.BestDuo.Name, insights.BestDuo.WinRate(), insights.BestDuo.Wins, insights.BestDuo.Losses))
+		}
+		if insights.Nemesis != nil {
+			rivLines = append(rivLines, fmt.Sprintf("💀 **Главный враг:** %s — `%.0f%%` (%dW-%dL)",
+				insights.Nemesis.Name, insights.Nemesis.WinRate(), insights.Nemesis.Wins, insights.Nemesis.Losses))
+		}
+		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+			Name:   "Соперники и дуо",
+			Value:  strings.Join(rivLines, "\n"),
+			Inline: false,
+		})
+	}
+
+	favHeroes, favErr := b.services.MatchService.GetFavoriteHeroes(ctx, id)
+	if favErr != nil {
+		b.logger.Warn("profile: failed to load favorite heroes for player %d: %v", id, favErr)
+	}
+
+	if len(insights.TopHeroes) > 0 {
+		var hParts []string
+		for _, h := range insights.TopHeroes {
+			hParts = append(hParts, fmt.Sprintf("**%s** — `%.0f%%` WR · `%.2f` KDA (%d игр)",
+				h.Name, h.WinRate(), h.KDA(), h.Matches))
+		}
+		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+			Name:   "Топ герои (матчи)",
+			Value:  strings.Join(hParts, "\n"),
+			Inline: false,
+		})
+	}
+	if len(favHeroes) > 0 {
+		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+			Name:   "⭐ Любимые герои",
+			Value:  strings.Join(favHeroes, " · "),
+			Inline: false,
+		})
+	}
+
+	if len(insights.Achievements) > 0 {
+		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+			Name:   "Достижения сезона",
+			Value:  strings.Join(insights.Achievements, " · "),
+			Inline: false,
+		})
+	}
 
 	if lifetime, err := b.services.MatchService.GetLifetimeMedals(ctx, id); err != nil {
 		b.logger.Warn("profile: failed to get lifetime medals for player %d: %v", id, err)
 	} else if lifetime.MVP > p.MVP || lifetime.SVP > p.SVP {
 		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
-			Name:   "Медали (за всё время)",
-			Value:  fmt.Sprintf("🏅 MVP: %d | 🥈 SVPG: %d", lifetime.MVP, lifetime.SVP),
+			Name:   "Медали (сезон / всего)",
+			Value:  fmt.Sprintf("🏅 MVP: %d (%d) | 🥈 SVPG: %d (%d)", p.MVP, lifetime.MVP, p.SVP, lifetime.SVP),
+			Inline: false,
+		})
+	} else {
+		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+			Name:   "Медали (сезон)",
+			Value:  fmt.Sprintf("🏅 MVP: %d | 🥈 SVPG: %d", p.MVP, p.SVP),
 			Inline: false,
 		})
 	}
 
+	// Render esports PNG profile passport with circular hero portraits.
+	cardData := buildProfileCardData(p, id, mmr, tier, insights, history, favHeroes)
+	var files []*discordgo.File
+	if pngBytes, err := RenderProfileCard(cardData); err != nil {
+		b.logger.Warn("profile: failed to render PNG card for player %d: %v", id, err)
+	} else {
+		embed.Image = &discordgo.MessageEmbedImage{URL: "attachment://profile.png"}
+		files = []*discordgo.File{{
+			Name:        "profile.png",
+			ContentType: "image/png",
+			Reader:      bytes.NewReader(pngBytes),
+		}}
+	}
+
 	b.respond(s, i, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{Embeds: []*discordgo.MessageEmbed{embed}},
+		Data: &discordgo.InteractionResponseData{
+			Embeds: []*discordgo.MessageEmbed{embed},
+			Files:  files,
+		},
 	})
 }
 
-// mmrHistoryInProfile is how many recent rating changes the profile shows.
-const mmrHistoryInProfile = 5
-
-// appendMMRFields adds the rating and its recent movement to a profile embed.
-//
-// Neither is fatal to the profile: a player whose rating cannot be read still
-// gets their match statistics, so a failure here is logged and skipped rather
-// than turned into an error page.
-func (b *Bot) appendMMRFields(ctx context.Context, embed *discordgo.MessageEmbed, playerID int) {
-	mmrs, err := b.services.Lobby.GetPlayerMMRsBatch(ctx, []int{playerID})
-	if err != nil {
-		b.logger.Warn("profile: failed to read MMR for player %d: %v", playerID, err)
-		return
-	}
-	mmr, ok := mmrs[playerID]
-	if !ok {
-		return
-	}
-
-	tier := domain.DetermineTier(mmr)
-	embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
-		Name:   "Рейтинг",
-		Value:  fmt.Sprintf("**%d** MMR — %s", mmr, domain.FormatTierDisplay(tier)),
-		Inline: false,
-	})
-
-	history, err := b.services.Lobby.GetMMRHistory(ctx, playerID, mmrHistoryInProfile)
-	if err != nil {
-		b.logger.Warn("profile: failed to read MMR history for player %d: %v", playerID, err)
-		return
-	}
-	if len(history) == 0 {
-		return
-	}
-
-	var sb strings.Builder
-	for _, c := range history {
-		sb.WriteString(fmt.Sprintf("`%+d` → %d", c.Delta, c.After))
-		if c.MatchID > 0 {
-			sb.WriteString(fmt.Sprintf(" (матч #%d)", c.MatchID))
+func buildProfileCardData(
+	p *application.PlayerStats,
+	id, mmr int,
+	tier domain.Tier,
+	insights *application.PlayerInsights,
+	history []models.MMRChange,
+	favHeroes []string,
+) ProfileCardData {
+	// history comes newest-first; build chronological points for sparkline.
+	var mmrPoints []int
+	if len(history) > 0 {
+		mmrPoints = make([]int, 0, len(history)+1)
+		mmrPoints = append(mmrPoints, history[len(history)-1].Before)
+		for idx := len(history) - 1; idx >= 0; idx-- {
+			mmrPoints = append(mmrPoints, history[idx].After)
 		}
-		sb.WriteString(fmt.Sprintf(" — %s\n", c.CreatedAt.Format("02.01")))
 	}
-	embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
-		Name:   fmt.Sprintf("Последние изменения (%d)", len(history)),
-		Value:  sb.String(),
-		Inline: false,
-	})
+
+	var bestDuo, nemesis string
+	if insights.BestDuo != nil {
+		bestDuo = fmt.Sprintf("%s (%.0f%% · %dW-%dL)", insights.BestDuo.Name, insights.BestDuo.WinRate(), insights.BestDuo.Wins, insights.BestDuo.Losses)
+	}
+	if insights.Nemesis != nil {
+		nemesis = fmt.Sprintf("%s (%.0f%% · %dW-%dL)", insights.Nemesis.Name, insights.Nemesis.WinRate(), insights.Nemesis.Wins, insights.Nemesis.Losses)
+	}
+
+	// Build up to 3 hero portrait slots: auto-tracked match heroes first, then
+	// fill remaining slots with player-chosen favorite heroes ("МЕЙН").
+	heroSlots := make([]ProfileHeroSlot, 0, 3)
+	seenHeroes := make(map[string]bool, 3)
+	for _, h := range insights.TopHeroes {
+		if len(heroSlots) >= 3 {
+			break
+		}
+		key := normalizeHeroKey(h.Name)
+		seenHeroes[key] = true
+		heroSlots = append(heroSlots, ProfileHeroSlot{
+			Name:     h.Name,
+			Subtitle: fmt.Sprintf("%.0f%% · %.1f KDA", h.WinRate(), h.KDA()),
+		})
+	}
+	for _, fav := range favHeroes {
+		if len(heroSlots) >= 3 {
+			break
+		}
+		key := normalizeHeroKey(fav)
+		if seenHeroes[key] {
+			continue
+		}
+		seenHeroes[key] = true
+		heroSlots = append(heroSlots, ProfileHeroSlot{
+			Name:     fav,
+			Subtitle: "МЕЙН",
+		})
+	}
+
+	badges := make([]string, 0, len(insights.Achievements))
+	for _, a := range insights.Achievements {
+		// Strip leading emoji token for clean TTF rendering.
+		parts := strings.SplitN(strings.TrimSpace(a), " ", 2)
+		if len(parts) == 2 {
+			badges = append(badges, parts[1])
+		} else {
+			badges = append(badges, a)
+		}
+	}
+
+	return ProfileCardData{
+		PlayerName:    p.Name,
+		PlayerID:      id,
+		MMR:           mmr,
+		Tier:          tier,
+		Matches:       p.Matches,
+		Wins:          p.Wins,
+		Losses:        p.Losses,
+		Kills:         p.Kills,
+		Deaths:        p.Deaths,
+		Assists:       p.Assists,
+		MVP:           p.MVP,
+		SVP:           p.SVP,
+		CurrentStreak: insights.CurrentStreak,
+		BestWinStreak: insights.BestWinStreak,
+		RecentForm:    insights.RecentForm,
+		MMRPoints:     mmrPoints,
+		BestDuo:       bestDuo,
+		Nemesis:       nemesis,
+		HeroSlots:     heroSlots,
+		Badges:        badges,
+	}
 }
 
 func (b *Bot) handlePlayersList(ctx context.Context, s *discordgo.Session, i *discordgo.Interaction) {
@@ -556,14 +930,14 @@ func (b *Bot) handleScreenshots(ctx context.Context, s *discordgo.Session, m *di
 		}
 	}
 
-	var successCount, duplicateCount, errorCount int
-	var messages []string
+	var (
+		successCount, duplicateCount, errorCount int
+		messages                                 []string
+		lastParsed                               *models.MatchResult
+	)
 
 	for _, res := range results {
 		if res.err != nil {
-			// Matched on the sentinel, not on the text of the message: the
-			// substring check silently stopped counting duplicates the moment
-			// anyone reworded the error.
 			if errors.Is(res.err, domain.ErrDuplicateMatch) {
 				duplicateCount++
 			} else {
@@ -582,6 +956,7 @@ func (b *Bot) handleScreenshots(ctx context.Context, s *discordgo.Session, m *di
 		}
 
 		successCount++
+		lastParsed = res.parsed
 		line := fmt.Sprintf("✅ Скриншот %d: Матч #%d записан", res.index+1, res.parsed.MatchID)
 		if medals := formatMedals(res.parsed); medals != "" {
 			line += " " + medals
@@ -598,12 +973,123 @@ func (b *Bot) handleScreenshots(ctx context.Context, s *discordgo.Session, m *di
 		summary += "\n\n" + strings.Join(messages, "\n")
 	}
 
-	s.ChannelMessageSend(m.ChannelID, summary)
+	// If this screenshot landed in an active lobby match thread, post a compact
+	// parsed roster breakdown + 1-click Referee Confirm buttons right here so
+	// the referee does not have to hunt for the original match card.
+	var (
+		confirmEmbed      *discordgo.MessageEmbed
+		confirmComponents []discordgo.MessageComponent
+	)
+	if lastParsed != nil {
+		if lobbyMatch, err := b.services.Lobby.GetMatchByThreadID(ctx, m.ChannelID); err == nil && lobbyMatch != nil && lobbyMatch.Status == models.LobbyMatchStatusActive {
+			confirmEmbed, confirmComponents = b.buildScreenshotConfirmCard(ctx, lobbyMatch, lastParsed)
+		}
+	}
+
+	if confirmEmbed != nil {
+		if _, err := s.ChannelMessageSendComplex(m.ChannelID, &discordgo.MessageSend{
+			Content:    summary,
+			Embeds:     []*discordgo.MessageEmbed{confirmEmbed},
+			Components: confirmComponents,
+		}); err != nil {
+			b.logger.Warn("screenshots: failed to send confirm card in %s: %v", m.ChannelID, err)
+		}
+	} else {
+		s.ChannelMessageSend(m.ChannelID, summary)
+	}
 
 	// Archive the thread if screenshots were processed in a known match thread
 	if len(expectedPlayers) > 0 {
 		b.archiveThreadIfMatchFinished(ctx, s, m.ChannelID)
 	}
+}
+
+func (b *Bot) buildScreenshotConfirmCard(ctx context.Context, lobbyMatch *models.LobbyMatch, parsed *models.MatchResult) (*discordgo.MessageEmbed, []discordgo.MessageComponent) {
+	allIDs := concatIDs(lobbyMatch.TeamAIDs, lobbyMatch.TeamBIDs)
+	nameMap, err := b.services.MatchService.GetPlayerNamesByIDs(ctx, allIDs)
+	if err != nil {
+		nameMap = map[int]string{}
+	}
+
+	teamANorm := make(map[string]bool, len(lobbyMatch.TeamAIDs))
+	for _, id := range lobbyMatch.TeamAIDs {
+		if n := strings.ToLower(strings.TrimSpace(nameMap[id])); n != "" {
+			teamANorm[n] = true
+		}
+	}
+	teamBNorm := make(map[string]bool, len(lobbyMatch.TeamBIDs))
+	for _, id := range lobbyMatch.TeamBIDs {
+		if n := strings.ToLower(strings.TrimSpace(nameMap[id])); n != "" {
+			teamBNorm[n] = true
+		}
+	}
+
+	var (
+		winsA, winsB int
+		winLines     []string
+		loseLines    []string
+	)
+	for _, p := range parsed.Players {
+		heroTag := ""
+		if ch := strings.TrimSpace(p.Champion); ch != "" {
+			heroTag = " (" + ch + ")"
+		}
+		row := fmt.Sprintf("• **%s**%s — `%d/%d/%d`", p.PlayerName, heroTag, p.Kills, p.Deaths, p.Assists)
+		low := strings.ToLower(strings.TrimSpace(p.PlayerName))
+		if strings.EqualFold(p.Result, "WIN") {
+			winLines = append(winLines, row)
+			if teamANorm[low] {
+				winsA++
+			} else if teamBNorm[low] {
+				winsB++
+			}
+		} else {
+			loseLines = append(loseLines, row)
+		}
+	}
+
+	suggested := ""
+	header := fmt.Sprintf("📸 Итоги по скриншоту — Матч #%d", lobbyMatch.ID)
+	desc := "Судья, проверьте распознанные данные и закройте матч кнопкой ниже:"
+	if winsA > winsB && winsA >= 2 {
+		suggested = domain.TeamA
+		desc = fmt.Sprintf("🤖 **Распознан победитель: 🔵 Team A** *(совпадений: %d/5)*.\nСудья, нажмите кнопку ниже для закрытия матча и начисления MMR:", winsA)
+	} else if winsB > winsA && winsB >= 2 {
+		suggested = domain.TeamB
+		desc = fmt.Sprintf("🤖 **Распознан победитель: 🔴 Team B** *(совпадений: %d/5)*.\nСудья, нажмите кнопку ниже для закрытия матча и начисления MMR:", winsB)
+	}
+
+	var fields []*discordgo.MessageEmbedField
+	if len(winLines) > 0 {
+		fields = append(fields, &discordgo.MessageEmbedField{Name: "✅ Победители (WIN)", Value: strings.Join(winLines, "\n"), Inline: true})
+	}
+	if len(loseLines) > 0 {
+		fields = append(fields, &discordgo.MessageEmbedField{Name: "❌ Проигравшие (LOSE)", Value: strings.Join(loseLines, "\n"), Inline: true})
+	}
+
+	embed := &discordgo.MessageEmbed{
+		Title:       header,
+		Description: desc,
+		Color:       colorGreen,
+		Fields:      fields,
+		Footer:      &discordgo.MessageEmbedFooter{Text: "Кнопки доступны только судье (SUDЬЯ) или админу · MVP/SVP бонусы применятся автоматически"},
+	}
+
+	labelA := "Team A WIN"
+	labelB := "Team B WIN"
+	if suggested == domain.TeamA {
+		labelA = "✅ Подтвердить: Team A WIN"
+	} else if suggested == domain.TeamB {
+		labelB = "✅ Подтвердить: Team B WIN"
+	}
+
+	components := []discordgo.MessageComponent{
+		discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+			discordgo.Button{Label: labelA, Style: discordgo.SuccessButton, CustomID: fmt.Sprintf("%s_%d", buttonTeamAWin, lobbyMatch.ID), Emoji: &discordgo.ComponentEmoji{Name: "🏆"}},
+			discordgo.Button{Label: labelB, Style: discordgo.DangerButton, CustomID: fmt.Sprintf("%s_%d", buttonTeamBWin, lobbyMatch.ID), Emoji: &discordgo.ComponentEmoji{Name: "🏆"}},
+		}},
+	}
+	return embed, components
 }
 
 // attachMedalsToLobbyMatch records the medals recognised on a screenshot onto

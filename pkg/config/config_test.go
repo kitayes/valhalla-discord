@@ -31,6 +31,16 @@ func TestValidateAcceptsTheMinimalConfig(t *testing.T) {
 	}
 }
 
+func TestValidateAcceptsLocalOCRWithoutGeminiKey(t *testing.T) {
+	c := validConfig()
+	c.GeminiKey = ""
+	c.OCRURL = "http://ocr:8090"
+	c.OCRMinConfidence = 0.65
+	if err := c.Validate(); err != nil {
+		t.Fatalf("local OCR config without GEMINI_KEY was rejected: %v", err)
+	}
+}
+
 func TestValidateRequiresSomebodyWithPermissions(t *testing.T) {
 	// Permission checks resolve through ADMIN_USER_IDS and REFEREE_ROLE_ID and
 	// nothing else. With both empty the bot starts, connects, registers its

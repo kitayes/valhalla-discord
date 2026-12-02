@@ -147,17 +147,55 @@ func (b *Bot) newPlayersCommand() *discordgo.ApplicationCommand {
 func (b *Bot) newTopCommand() *discordgo.ApplicationCommand {
 	return &discordgo.ApplicationCommand{
 		Name:        "top",
-		Description: "Таблица лидеров",
+		Description: "Таблица лидеров (по MMR, KDA или винрейту)",
 		Options: []*discordgo.ApplicationCommandOption{
 			{
 				Type:        discordgo.ApplicationCommandOptionString,
 				Name:        "sort",
-				Description: "Критерий сортировки",
+				Description: "Критерий сортировки (по умолчанию: MMR)",
 				Required:    false,
 				Choices: []*discordgo.ApplicationCommandOptionChoice{
+					{Name: "По MMR (Рейтинг)", Value: "mmr"},
 					{Name: "По KDA", Value: "kda"},
 					{Name: "По Винрейту", Value: "winrate"},
 				},
+			},
+		},
+	}
+}
+
+func (b *Bot) newDigestCommand() *discordgo.ApplicationCommand {
+	return &discordgo.ApplicationCommand{
+		Name:        "digest",
+		Description: "Итоги недели: игрок недели, MVP, лучшая катка и тильт",
+	}
+}
+
+func (b *Bot) newHeroesCommand() *discordgo.ApplicationCommand {
+	return &discordgo.ApplicationCommand{
+		Name:        "heroes",
+		Description: "Указать до 3 любимых героев (видны в /profile и на драфте)",
+		Options: []*discordgo.ApplicationCommandOption{
+			{
+				Type:         discordgo.ApplicationCommandOptionString,
+				Name:         "hero1",
+				Description:  "Главный мейн-герой",
+				Required:     true,
+				Autocomplete: true,
+			},
+			{
+				Type:         discordgo.ApplicationCommandOptionString,
+				Name:         "hero2",
+				Description:  "Второй любимый герой (опционально)",
+				Required:     false,
+				Autocomplete: true,
+			},
+			{
+				Type:         discordgo.ApplicationCommandOptionString,
+				Name:         "hero3",
+				Description:  "Третий любимый герой (опционально)",
+				Required:     false,
+				Autocomplete: true,
 			},
 		},
 	}

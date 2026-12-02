@@ -1,0 +1,2 @@
+ALTER TABLE players
+    ADD COLUMN IF NOT EXISTS favorite_heroes TEXT NOT NULL DEFAULT '';
