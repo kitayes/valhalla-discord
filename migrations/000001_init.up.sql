@@ -63,7 +63,9 @@ CREATE TABLE players (
     daily_streak        INT NOT NULL DEFAULT 0,
     profile_title       VARCHAR(64) NOT NULL DEFAULT '',
     profile_color       INT NOT NULL DEFAULT 0,
-    bet_insurance_count INT NOT NULL DEFAULT 0
+    bet_insurance_count INT NOT NULL DEFAULT 0,
+    raffle_tickets      INT NOT NULL DEFAULT 0,
+    favorite_heroes     TEXT[] NOT NULL DEFAULT '{}'
 );
 
 CREATE INDEX idx_players_is_deleted ON players(is_deleted);
@@ -166,7 +168,7 @@ CREATE TABLE shop_items (
     name        VARCHAR(128) NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     kind        VARCHAR(32) NOT NULL
-        CHECK (kind IN ('title', 'profile_color', 'discord_role', 'bet_insurance', 'prize')),
+        CHECK (kind IN ('title', 'profile_color', 'discord_role', 'bet_insurance', 'raffle_ticket', 'prize')),
     price       INT NOT NULL CHECK (price > 0),
     payload     TEXT NOT NULL DEFAULT '',
     stock       INT CHECK (stock IS NULL OR stock >= 0),
@@ -181,7 +183,8 @@ INSERT INTO shop_items (code, name, description, kind, price, payload, sort_orde
     ('color_crimson', 'Алая рамка профиля',          'Алый цвет карточки /profile (#E74C3C)',                                 'profile_color', 400, 'E74C3C', 21),
     ('color_violet',  'Неоновая рамка профиля',      'Фиолетово-неоновый цвет карточки /profile (#9B59B6)',                   'profile_color', 400, '9B59B6', 22),
     ('color_emerald', 'Изумрудная рамка профиля',    'Изумрудный цвет карточки /profile (#2ECC71)',                           'profile_color', 400, '2ECC71', 23),
-    ('bet_insurance', 'Страховка ставки (50%)',      'Одноразовый купон: возвращает 50% ставки при проигрыше',                'bet_insurance',  75, '',       30)
+    ('bet_insurance', 'Страховка ставки (50%)',      'Одноразовый купон: возвращает 50% ставки при проигрыше',                'bet_insurance',  75, '',       30),
+    ('raffle_ticket', 'Билет розыгрыша алмазов',     'Участие в розыгрыше алмазов MLBB (больше билетов — выше шанс)',        'raffle_ticket', 250, '',       35)
 ON CONFLICT (code) DO NOTHING;
 
 CREATE TABLE shop_orders (
@@ -325,3 +328,27 @@ CREATE TABLE season_standings (
 );
 
 CREATE INDEX idx_season_standings_player ON season_standings(player_id, rank);
+
+-- =====================================================================
+-- Community activities (1v1 duels, hero quiz, post-match commends)
+-- =====================================================================
+
+CREATE TABLE player_activity_stats (
+    discord_id        VARCHAR(64) PRIMARY KEY,
+    duel_wins         INT NOT NULL DEFAULT 0,
+    duel_losses       INT NOT NULL DEFAULT 0,
+    quiz_wins         INT NOT NULL DEFAULT 0,
+    commends_received INT NOT NULL DEFAULT 0,
+    commends_given    INT NOT NULL DEFAULT 0,
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE activity_commends (
+    match_id        INT NOT NULL,
+    from_discord_id VARCHAR(64) NOT NULL,
+    to_discord_id   VARCHAR(64) NOT NULL,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (match_id, from_discord_id)
+);
+
+CREATE INDEX idx_activity_commends_to ON activity_commends(to_discord_id);

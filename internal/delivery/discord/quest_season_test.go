@@ -76,8 +76,8 @@ func TestHallOfFameEmbedAndSelector(t *testing.T) {
 		MMRResetMode:  domain.SeasonResetModeFull,
 	}
 	standings := []models.SeasonStanding{
-		{Rank: 1, PlayerName: "Champ", FinalMMR: 2250, Tier: string(domain.TierObsidian), Matches: 20, Wins: 16, Losses: 4, MVPCount: 7, KDA: 4.5, RewardCoins: 500},
-		{Rank: 2, PlayerName: "RunnerUp", FinalMMR: 1920, Tier: string(domain.TierOnyx), Matches: 18, Wins: 12, Losses: 6, KDA: 3.1, RewardCoins: 300},
+		{Rank: 1, PlayerName: "Champ", FinalMMR: 2250, Tier: string(domain.TierSS), Matches: 20, Wins: 16, Losses: 4, MVPCount: 7, KDA: 4.5, RewardCoins: 500},
+		{Rank: 2, PlayerName: "RunnerUp", FinalMMR: 1920, Tier: string(domain.TierS), Matches: 18, Wins: 12, Losses: 6, KDA: 3.1, RewardCoins: 300},
 	}
 
 	embed := buildHallOfFameEmbed(season, standings)

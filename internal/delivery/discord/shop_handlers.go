@@ -403,6 +403,12 @@ func (b *Bot) executeShopPurchase(ctx context.Context, s *discordgo.Session, i *
 			order.ItemName, domain.FormatCoins(order.PricePaid), order.ID, domain.FormatCoins(order.NewBalance),
 		))
 
+	case domain.ShopKindRaffleTicket:
+		reply(fmt.Sprintf(
+			"✅ Куплено: **%s** за **%s** (заказ `#%d`)!\n🎟️ +1 билет добавлен в пул розыгрыша алмазов MLBB.\nОстаток баланса: **%s**",
+			order.ItemName, domain.FormatCoins(order.PricePaid), order.ID, domain.FormatCoins(order.NewBalance),
+		))
+
 	case domain.ShopKindDiscordRole:
 		member := interactionMember(i)
 		guildID := b.guildID(i.GuildID)
@@ -709,6 +715,8 @@ func shopKindIcon(kind string) string {
 		return "👑"
 	case domain.ShopKindBetInsurance:
 		return "🛡️"
+	case domain.ShopKindRaffleTicket:
+		return "🎟️"
 	case domain.ShopKindPrize:
 		return "🎁"
 	default:

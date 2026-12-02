@@ -1,3 +1,6 @@
+DROP TABLE IF EXISTS activity_commends;
+DROP TABLE IF EXISTS player_activity_stats;
+
 DROP TABLE IF EXISTS season_standings;
 DROP TABLE IF EXISTS seasons;
 DROP TABLE IF EXISTS player_quest_progress;

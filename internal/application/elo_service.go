@@ -478,13 +478,19 @@ func teamDeltas(delta float64) (deltaA, deltaB int) {
 // tierRank returns a numeric rank for a tier (higher = better).
 func tierRank(t domain.Tier) int {
 	switch t {
-	case domain.TierObsidian:
+	case domain.TierSS:
+		return 7
+	case domain.TierS:
+		return 6
+	case domain.TierA:
+		return 5
+	case domain.TierB:
 		return 4
-	case domain.TierOnyx:
+	case domain.TierC:
 		return 3
-	case domain.TierCarbon:
+	case domain.TierD:
 		return 2
-	case domain.TierGraphite:
+	case domain.TierF:
 		return 1
 	default:
 		return 0

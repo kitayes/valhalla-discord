@@ -683,6 +683,7 @@ func (b *Bot) handleScoreboardConfirm(ctx context.Context, s *discordgo.Session,
 	requeueComps := []discordgo.MessageComponent{
 		discordgo.ActionsRow{Components: []discordgo.MessageComponent{
 			discordgo.Button{Label: "Встать в очередь лобби", Style: discordgo.SecondaryButton, CustomID: fmt.Sprintf("requeue_%d", matchID)},
+			discordgo.Button{Label: "👍 Похвалить тиммейта", Style: discordgo.SuccessButton, CustomID: fmt.Sprintf("%s%d", buttonCommendMatchPrefix, matchID)},
 		}},
 	}
 	b.respond(s, i.Interaction, &discordgo.InteractionResponse{
@@ -716,6 +717,9 @@ func (b *Bot) handleScoreboardConfirm(ctx context.Context, s *discordgo.Session,
 			b.archiveThreadIfMatchFinished(bg, s, threadID)
 		})
 	}
+	b.goBackground("cleanup-match-voices", backgroundTimeout, func(context.Context) {
+		b.cleanupMatchVoices(s, matchID, true)
+	})
 }
 
 func buildScoreboardPreviewEmbed(

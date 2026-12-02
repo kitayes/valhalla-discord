@@ -320,3 +320,19 @@ func (s *EconomyService) RevertFinishedMatch(ctx context.Context, matchID int) (
 	}
 	return summary, nil
 }
+
+// GrantActivityCoins credits ValCoins from community activities (duels, hero quiz, commends).
+func (s *EconomyService) GrantActivityCoins(ctx context.Context, playerID, amount int, reason, refKey, note string) (int, int, bool, error) {
+	return s.repo.GrantCoins(ctx, playerID, amount, reason, refKey, note)
+}
+
+// TransferDuelStake atomically moves a 1v1 duel stake from loser to winner with zero burn.
+func (s *EconomyService) TransferDuelStake(ctx context.Context, loserID, winnerID, stake int) (*models.TipResult, error) {
+	if stake <= 0 {
+		return nil, nil
+	}
+	if loserID == winnerID {
+		return nil, domain.ErrSelfTip
+	}
+	return s.repo.TipCoins(ctx, loserID, winnerID, stake, 0)
+}

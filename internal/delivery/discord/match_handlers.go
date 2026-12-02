@@ -99,6 +99,23 @@ func (b *Bot) publishCreatedMatch(
 			b.publishDiscordBetCard(bg, matchID, captainAName, captainBName, teamACopy, teamBCopy)
 		})
 	}
+	if b.autoVoiceEnabled() {
+		guildID := b.guildID(i.GuildID)
+		teamACopy := append([]int(nil), teamAIDs...)
+		teamBCopy := append([]int(nil), teamBIDs...)
+		b.goBackground("provision-match-voices", backgroundTimeout, func(bg context.Context) {
+			resolve := func(ids []int) []string {
+				out := make([]string, 0, len(ids))
+				for _, pid := range ids {
+					if did, err := b.services.MatchService.GetDiscordIDByPlayerID(bg, pid); err == nil && did != "" {
+						out = append(out, did)
+					}
+				}
+				return out
+			}
+			b.provisionMatchVoices(s, guildID, matchID, resolve(teamACopy), resolve(teamBCopy))
+		})
+	}
 }
 
 // openMatchThread hangs a thread off the published match card and records it on
@@ -162,6 +179,7 @@ func matchResultButtons(matchID int, includeBetting bool) []discordgo.MessageCom
 		discordgo.ActionsRow{Components: []discordgo.MessageComponent{
 			discordgo.Button{Label: "Team A WIN", Style: discordgo.SuccessButton, CustomID: fmt.Sprintf("%s_%d", buttonTeamAWin, matchID)},
 			discordgo.Button{Label: "Team B WIN", Style: discordgo.DangerButton, CustomID: fmt.Sprintf("%s_%d", buttonTeamBWin, matchID)},
+			discordgo.Button{Label: "🎮 Указать Room ID", Style: discordgo.PrimaryButton, CustomID: fmt.Sprintf("%s%d", buttonMatchRoomPrefix, matchID)},
 		}},
 	}
 	if includeBetting {
@@ -363,6 +381,7 @@ func (b *Bot) onMatchResultButton(s *discordgo.Session, i *discordgo.Interaction
 	resultComponents := []discordgo.MessageComponent{
 		discordgo.ActionsRow{Components: []discordgo.MessageComponent{
 			discordgo.Button{Label: "Встать в очередь лобби", Style: discordgo.SecondaryButton, CustomID: fmt.Sprintf("requeue_%d", matchID)},
+			discordgo.Button{Label: "👍 Похвалить тиммейта", Style: discordgo.SuccessButton, CustomID: fmt.Sprintf("%s%d", buttonCommendMatchPrefix, matchID)},
 		}},
 	}
 
@@ -403,6 +422,9 @@ func (b *Bot) onMatchResultButton(s *discordgo.Session, i *discordgo.Interaction
 			b.archiveThreadIfMatchFinished(bg, s, threadID)
 		})
 	}
+	b.goBackground("cleanup-match-voices", backgroundTimeout, func(context.Context) {
+		b.cleanupMatchVoices(s, matchID, true)
+	})
 }
 
 func (b *Bot) handleRevertMatch(ctx context.Context, s *discordgo.Session, i *discordgo.Interaction) {
@@ -491,6 +513,10 @@ func (b *Bot) handleCancelMatch(ctx context.Context, s *discordgo.Session, i *di
 			b.logger.Warn("cancel_match: failed to update parent match card for #%d: %v", matchID, editErr)
 		}
 	}
+
+	b.goBackground("cleanup-match-voices", backgroundTimeout, func(context.Context) {
+		b.cleanupMatchVoices(s, matchID, true)
+	})
 
 	refundNote := fmt.Sprintf("ставки возвращены (%d)", refunded)
 	if refundErr != nil {

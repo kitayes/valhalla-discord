@@ -5,14 +5,14 @@ from typing import Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 
-from app.engine import analyze_image
+from app.engine import analyze_image, get_hero_matcher
 
 app = FastAPI(title="Valhalla MLBB OCR Service", version="1.0.0")
 
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok"}
+    return {"status": "ok", "heroes_loaded": get_hero_matcher().count}
 
 
 @app.post("/parse")

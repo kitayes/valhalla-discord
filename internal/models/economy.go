@@ -17,6 +17,7 @@ type PlayerEconomy struct {
 	ProfileTitle      string     `json:"profile_title"`
 	ProfileColor      int        `json:"profile_color"`
 	BetInsuranceCount int        `json:"bet_insurance_count"`
+	RaffleTickets     int        `json:"raffle_tickets"`
 }
 
 // LedgerEntry is a single currency balance movement in currency_ledger.

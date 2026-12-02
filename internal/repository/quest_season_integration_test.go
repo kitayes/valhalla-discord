@@ -118,9 +118,9 @@ func TestIntegrationSeasonCloseStandingsTrophiesAndFullMMRReset(t *testing.T) {
 	}
 
 	standings := []models.SeasonStanding{
-		{Rank: 1, PlayerID: p1, PlayerName: p1Name, FinalMMR: 2250, Tier: string(domain.TierObsidian), Matches: 15, Wins: 12, Losses: 3, MVPCount: 5, KDA: 4.2, RewardCoins: domain.SeasonPodiumReward(1)},
-		{Rank: 2, PlayerID: p2, PlayerName: p2Name, FinalMMR: 1850, Tier: string(domain.TierOnyx), Matches: 14, Wins: 9, Losses: 5, MVPCount: 2, KDA: 3.0, RewardCoins: domain.SeasonPodiumReward(2)},
-		{Rank: 3, PlayerID: p3, PlayerName: p3Name, FinalMMR: 900, Tier: string(domain.TierUnranked), Matches: 10, Wins: 4, Losses: 6, SVPCount: 3, KDA: 1.8, RewardCoins: domain.SeasonPodiumReward(3)},
+		{Rank: 1, PlayerID: p1, PlayerName: p1Name, FinalMMR: 2250, Tier: string(domain.TierSS), Matches: 15, Wins: 12, Losses: 3, MVPCount: 5, KDA: 4.2, RewardCoins: domain.SeasonPodiumReward(1)},
+		{Rank: 2, PlayerID: p2, PlayerName: p2Name, FinalMMR: 1850, Tier: string(domain.TierS), Matches: 14, Wins: 9, Losses: 5, MVPCount: 2, KDA: 3.0, RewardCoins: domain.SeasonPodiumReward(2)},
+		{Rank: 3, PlayerID: p3, PlayerName: p3Name, FinalMMR: 900, Tier: string(domain.TierD), Matches: 10, Wins: 4, Losses: 6, SVPCount: 3, KDA: 1.8, RewardCoins: domain.SeasonPodiumReward(3)},
 	}
 
 	now := time.Now().UTC().Truncate(time.Second)

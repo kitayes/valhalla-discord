@@ -53,6 +53,8 @@ func TestIntegrationMigrationsFromScratch(t *testing.T) {
 		"player_quest_progress",
 		"seasons",
 		"season_standings",
+		"player_activity_stats",
+		"activity_commends",
 	} {
 		var exists bool
 		if err := db.QueryRow(`SELECT to_regclass('public.' || $1) IS NOT NULL`, table).Scan(&exists); err != nil {
@@ -64,7 +66,7 @@ func TestIntegrationMigrationsFromScratch(t *testing.T) {
 	}
 
 	for table, columns := range map[string][]string{
-		"players":        {"discord_id", "current_mmr", "points", "xp", "level", "profile_title", "profile_color", "bet_insurance_count"},
+		"players":        {"discord_id", "current_mmr", "points", "xp", "level", "profile_title", "profile_color", "bet_insurance_count", "raffle_tickets", "favorite_heroes"},
 		"lobby_matches":  {"betting_open", "betting_closes_at", "discord_channel_id", "discord_message_id"},
 		"match_bets":     {"player_id", "insured", "settled_at", "payout"},
 		"matches":        {"lobby_match_id", "mvp_player_id", "svp_player_id"},

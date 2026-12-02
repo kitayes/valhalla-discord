@@ -58,6 +58,12 @@ type MatchService interface {
 	GetPlayerStats(ctx context.Context, name string) (*PlayerStats, error)
 	GetPlayerStatsByID(ctx context.Context, id int) (*PlayerStats, error)
 	GetLifetimeMedals(ctx context.Context, playerID int) (models.Medals, error)
+	SetFavoriteHeroes(ctx context.Context, playerID int, heroes []string) error
+	GetFavoriteHeroes(ctx context.Context, playerID int) ([]string, error)
+	GetFavoriteHeroesBatch(ctx context.Context, playerIDs []int) (map[int][]string, error)
+	GetPlayerInsights(ctx context.Context, playerID int) (*PlayerInsights, error)
+	GetBatchStreaks(ctx context.Context) (map[int]int, error)
+	GetWeeklyDigest(ctx context.Context) (*WeeklyDigest, error)
 	InvalidateStatsCache()
 
 	Shutdown(ctx context.Context) error
@@ -78,6 +84,7 @@ type Service struct {
 	EconomyService *EconomyService
 	QuestService   *QuestService
 	SeasonService  *SeasonService
+	Activity       *ActivityService
 	LicenseService LicenseService
 	FAQService     *FAQService
 }
@@ -115,6 +122,7 @@ func NewService(repos *repository.Repository, ai AIProvider, sheetsClient sheets
 		EconomyService: economySvc,
 		QuestService:   questSvc,
 		SeasonService:  seasonSvc,
+		Activity:       NewActivityService(repos.Activity, economySvc, matchSvc, logger),
 		LicenseService: repos.License,
 	}
 }

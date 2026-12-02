@@ -49,29 +49,41 @@ type Config struct {
 	WebAdminKey            string   `env:"WEB_ADMIN_KEY" envDefault:""`
 	WebAdminTrustedProxies []string `env:"WEB_ADMIN_TRUSTED_PROXIES" envSeparator:"," envDefault:""`
 
-	// Rank roles granted automatically after each match.
-	TierRoleObsidian      string `env:"TIER_ROLE_OBSIDIAN" envDefault:""`
-	TierRoleOnyx          string `env:"TIER_ROLE_ONYX" envDefault:""`
-	TierRoleCarbon        string `env:"TIER_ROLE_CARBON" envDefault:""`
-	TierRoleGraphite      string `env:"TIER_ROLE_GRAPHITE" envDefault:""`
+	// Rank roles granted automatically after each match (SS -> F ladder).
+	TierRoleSS            string `env:"TIER_ROLE_SS" envDefault:""`
+	TierRoleS             string `env:"TIER_ROLE_S" envDefault:""`
+	TierRoleA             string `env:"TIER_ROLE_A" envDefault:""`
+	TierRoleB             string `env:"TIER_ROLE_B" envDefault:""`
+	TierRoleC             string `env:"TIER_ROLE_C" envDefault:""`
+	TierRoleD             string `env:"TIER_ROLE_D" envDefault:""`
+	TierRoleF             string `env:"TIER_ROLE_F" envDefault:""`
 	TierAnnounceChannelID string `env:"TIER_ANNOUNCE_CHANNEL_ID" envDefault:""`
+
+	// Mix Stage check & auto-voice provisioning.
+	MixStageChannelID  string `env:"MIX_STAGE_CHANNEL_ID" envDefault:""`
+	MixVoiceCategoryID string `env:"MIX_VOICE_CATEGORY_ID" envDefault:""`
 
 	// Economy & Activity channels.
 	LevelAnnounceChannelID string `env:"LEVEL_ANNOUNCE_CHANNEL_ID" envDefault:""`
 	BettingChannelID       string `env:"BETTING_CHANNEL_ID" envDefault:""`
 	ShopChannelID          string `env:"SHOP_CHANNEL_ID" envDefault:""`
 	ShopAdminChannelID     string `env:"SHOP_ADMIN_CHANNEL_ID" envDefault:""`
+	QuizChannelID          string `env:"QUIZ_CHANNEL_ID" envDefault:""`
+	QuizIntervalMin        int    `env:"QUIZ_INTERVAL_MIN" envDefault:"180"`
 }
 
 // TierRoleIDs maps each configured tier to its Discord role ID, skipping tiers
 // that were left unset.
 func (c *Config) TierRoleIDs() map[domain.Tier]string {
-	roles := make(map[domain.Tier]string, 4)
+	roles := make(map[domain.Tier]string, 7)
 	for tier, id := range map[domain.Tier]string{
-		domain.TierObsidian: c.TierRoleObsidian,
-		domain.TierOnyx:     c.TierRoleOnyx,
-		domain.TierCarbon:   c.TierRoleCarbon,
-		domain.TierGraphite: c.TierRoleGraphite,
+		domain.TierSS: c.TierRoleSS,
+		domain.TierS:  c.TierRoleS,
+		domain.TierA:  c.TierRoleA,
+		domain.TierB:  c.TierRoleB,
+		domain.TierC:  c.TierRoleC,
+		domain.TierD:  c.TierRoleD,
+		domain.TierF:  c.TierRoleF,
 	} {
 		if id != "" {
 			roles[tier] = id

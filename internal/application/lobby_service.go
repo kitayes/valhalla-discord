@@ -86,6 +86,7 @@ func (e *QueueBanError) Unwrap() error { return domain.ErrQueueBanned }
 type lobbyEntry struct {
 	player       models.Player
 	discordID    string // for ban checks + inactivity alerts
+	roles        []domain.MixRole
 	joinedAt     time.Time
 	lastActivity time.Time
 	warned       bool // an inactivity warning has already been sent
@@ -528,16 +529,64 @@ func (l *LobbyService) FormatPlayerList() string {
 	} else {
 		sb.WriteString(fmt.Sprintf("**Активные участники (%d/%d):**\n\n", len(l.mainQueue), lobbyCapacity))
 		for i, e := range l.mainQueue {
-			sb.WriteString(fmt.Sprintf("%d. **%s** (ID: %d)\n", i+1, e.player.Name, e.player.ID))
+			roleSuffix := ""
+			if len(e.roles) > 0 {
+				roleSuffix = " · " + domain.FormatMixRolesCompact(e.roles)
+			}
+			sb.WriteString(fmt.Sprintf("%d. **%s** (ID: %d)%s\n", i+1, e.player.Name, e.player.ID, roleSuffix))
 		}
 	}
 	if len(l.waitlist) > 0 {
 		sb.WriteString(fmt.Sprintf("\n**Резерв (%d):**\n", len(l.waitlist)))
 		for i, e := range l.waitlist {
-			sb.WriteString(fmt.Sprintf("%d. **%s** (ID: %d)\n", i+1, e.player.Name, e.player.ID))
+			roleSuffix := ""
+			if len(e.roles) > 0 {
+				roleSuffix = " · " + domain.FormatMixRolesCompact(e.roles)
+			}
+			sb.WriteString(fmt.Sprintf("%d. **%s** (ID: %d)%s\n", i+1, e.player.Name, e.player.ID, roleSuffix))
 		}
 	}
 	return sb.String()
+}
+
+// SetPlayerRoles updates the preferred MLBB lanes of a queued player.
+func (l *LobbyService) SetPlayerRoles(discordID string, roles []domain.MixRole) bool {
+	norm := domain.NormalizeMixRoles(roles)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i := range l.mainQueue {
+		if l.mainQueue[i].discordID == discordID {
+			l.mainQueue[i].roles = norm
+			l.mainQueue[i].lastActivity = time.Now()
+			return true
+		}
+	}
+	for i := range l.waitlist {
+		if l.waitlist[i].discordID == discordID {
+			l.waitlist[i].roles = norm
+			l.waitlist[i].lastActivity = time.Now()
+			return true
+		}
+	}
+	return false
+}
+
+// GetRoleMap returns a snapshot map of playerID -> preferred MLBB roles for all queued players.
+func (l *LobbyService) GetRoleMap() map[int][]domain.MixRole {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	out := make(map[int][]domain.MixRole, len(l.mainQueue)+len(l.waitlist))
+	for _, e := range l.mainQueue {
+		if len(e.roles) > 0 {
+			out[e.player.ID] = append([]domain.MixRole(nil), e.roles...)
+		}
+	}
+	for _, e := range l.waitlist {
+		if len(e.roles) > 0 {
+			out[e.player.ID] = append([]domain.MixRole(nil), e.roles...)
+		}
+	}
+	return out
 }
 
 // GetStatusDetail returns detailed lobby status with MMR.

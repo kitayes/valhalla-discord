@@ -81,6 +81,10 @@ const (
 	LedgerReasonAdminGrant   = "admin_grant"
 	LedgerReasonQuestReward  = "quest_reward"
 	LedgerReasonSeasonReward = "season_reward"
+	LedgerReasonDuelWin      = "duel_win"
+	LedgerReasonDuelLoss     = "duel_loss"
+	LedgerReasonQuizWin      = "quiz_win"
+	LedgerReasonCommend      = "commend"
 )
 
 // Shop item kinds stored in shop_items.kind.
@@ -89,6 +93,7 @@ const (
 	ShopKindProfileColor = "profile_color"
 	ShopKindDiscordRole  = "discord_role"
 	ShopKindBetInsurance = "bet_insurance"
+	ShopKindRaffleTicket = "raffle_ticket"
 	ShopKindPrize        = "prize"
 )
 
@@ -102,7 +107,7 @@ const (
 // IsValidShopKind reports whether kind is one of the supported shop item categories.
 func IsValidShopKind(kind string) bool {
 	switch kind {
-	case ShopKindTitle, ShopKindProfileColor, ShopKindDiscordRole, ShopKindBetInsurance, ShopKindPrize:
+	case ShopKindTitle, ShopKindProfileColor, ShopKindDiscordRole, ShopKindBetInsurance, ShopKindRaffleTicket, ShopKindPrize:
 		return true
 	default:
 		return false

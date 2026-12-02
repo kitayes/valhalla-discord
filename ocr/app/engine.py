@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import os
 import re
 import threading
+from pathlib import Path
 from typing import Optional
 
 import cv2
 import numpy as np
 from rapidocr import LangRec, ModelType, OCRVersion, RapidOCR
 
+from app.hero_matcher import HeroMatcher, locate_and_match_hero
 from app.parser import (
     _RATING_RE,
     Box,
@@ -20,6 +23,8 @@ _det_ocr_lock = threading.Lock()
 _det_ocr_instance: Optional[RapidOCR] = None
 _rec_ocr_lock = threading.Lock()
 _rec_ocr_instance: Optional[RapidOCR] = None
+_hero_matcher_lock = threading.Lock()
+_hero_matcher_instance: Optional[HeroMatcher] = None
 
 _CELL_DIGIT_TRANSLATION = str.maketrans(
     {"з": "3", "З": "3", "о": "0", "О": "0", "O": "0", "o": "0", "l": "1", "I": "1", "|": "1", "б": "6"}
@@ -67,6 +72,58 @@ def get_rec_ocr() -> RapidOCR:
                     }
                 )
     return _rec_ocr_instance
+
+
+def get_hero_matcher() -> HeroMatcher:
+    """Return singleton HeroMatcher loaded from HEROES_DIR or repository assets/heroes."""
+    global _hero_matcher_instance
+    if _hero_matcher_instance is None:
+        with _hero_matcher_lock:
+            if _hero_matcher_instance is None:
+                candidates = []
+                if env_dir := os.getenv("HEROES_DIR"):
+                    candidates.append(Path(env_dir))
+                here = Path(__file__).resolve()
+                candidates.extend([
+                    Path("/app/heroes"),
+                    here.parents[2] / "assets" / "heroes",
+                    Path("assets/heroes"),
+                ])
+                chosen = next((p for p in candidates if p.exists()), candidates[-1])
+                _hero_matcher_instance = HeroMatcher(chosen)
+    return _hero_matcher_instance
+
+
+def _match_row_heroes(img_bgr: np.ndarray, parsed: dict, width: int, height: int) -> None:
+    """Match the circular MLBB hero portrait for each parsed player row."""
+    matcher = get_hero_matcher()
+    if matcher.count == 0:
+        return
+    rows = parsed.get("players", [])
+    metas = parsed.get("_row_meta", [])
+    if len(rows) != len(metas):
+        return
+
+    half_x = width // 2
+    for row, meta in zip(rows, metas):
+        if row.get("champion"):
+            continue
+        is_left = bool(meta.get("is_left"))
+        ay = float(meta.get("anchor_y", 0.0))
+        step = float(meta.get("row_step", 0.0))
+        if ay > 0 and step > 0:
+            ry1 = max(0, int(ay - 0.45 * step))
+            ry2 = min(height, int(ay + 0.55 * step))
+        else:
+            ry1 = max(0, int(meta.get("y1", 0)))
+            ry2 = min(height, int(meta.get("y2", 0)))
+        if ry2 - ry1 < 16:
+            continue
+        rx1, rx2 = (0, half_x) if is_left else (half_x, width)
+        row_strip = img_bgr[ry1:ry2, rx1:rx2]
+        hero_name, _ = locate_and_match_hero(row_strip, 0 if is_left else 1, matcher)
+        if hero_name:
+            row["champion"] = hero_name
 
 
 def preprocess_kda_crop(img_bgr: np.ndarray) -> np.ndarray:
@@ -379,6 +436,8 @@ def analyze_image(
                             new_p["player_name"] = orig_p["player_name"]
                 if len(reparsed.get("warnings", [])) <= len(parsed.get("warnings", [])):
                     parsed = reparsed
+
+    _match_row_heroes(img_bgr, parsed, width, height)
 
     parsed.pop("_row_meta", None)
     parsed.pop("_gold_bounds", None)

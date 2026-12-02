@@ -81,7 +81,7 @@ func (b *Bot) onMixComponent(s *discordgo.Session, i *discordgo.InteractionCreat
 	case customID == mixCaptainsSelect:
 		b.handleMixCaptains(s, i)
 	case customID == mixFreeButton:
-		b.handleMixFree(s, i.Interaction)
+		b.handleMixFree(ctx, s, i.Interaction)
 	case isPick:
 		if draftID, ok := b.draftIDOf(s, i.Interaction, customID, mixPickPrefix); ok {
 			b.handleMixPick(ctx, s, i, draftID)
@@ -229,17 +229,36 @@ func sideRoster(side application.DraftSide) ([]int, []string) {
 
 // handleMixFree answers the "who is still free" button. Drafts have no state
 // of their own here: it is simply the lobby.
-func (b *Bot) handleMixFree(s *discordgo.Session, i *discordgo.Interaction) {
+func (b *Bot) handleMixFree(ctx context.Context, s *discordgo.Session, i *discordgo.Interaction) {
 	players := b.services.Lobby.GetActivePlayers()
 	if len(players) == 0 {
 		b.respondMessage(s, i, "В лобби никого не осталось.", true)
 		return
 	}
-	names := make([]string, len(players))
+	roleMap := b.services.Lobby.GetRoleMap()
+	ids := make([]int, len(players))
 	for idx, p := range players {
-		names[idx] = p.Name
+		ids[idx] = p.ID
 	}
-	b.respondMessage(s, i, fmt.Sprintf("**Свободны в лобби (%d):**\n%s", len(players), formatPlayerList(names)), true)
+	var mainsMap map[int][]string
+	if b.services != nil && b.services.MatchService != nil {
+		if loaded, err := b.services.MatchService.GetFavoriteHeroesBatch(ctx, ids); err == nil {
+			mainsMap = loaded
+		}
+	}
+
+	lines := make([]string, len(players))
+	for idx, p := range players {
+		line := p.Name
+		if roles := roleMap[p.ID]; len(roles) > 0 {
+			line += " · " + domain.FormatMixRolesCompact(roles)
+		}
+		if mains := mainsMap[p.ID]; len(mains) > 0 {
+			line += " · `" + strings.Join(mains, "/") + "`"
+		}
+		lines[idx] = line
+	}
+	b.respondMessage(s, i, fmt.Sprintf("**Свободны в лобби (%d):**\n%s", len(players), formatPlayerList(lines)), true)
 }
 
 func (b *Bot) handleMixCancel(s *discordgo.Session, i *discordgo.Interaction, draftID int) {
@@ -265,23 +284,31 @@ func (b *Bot) handleMixCancel(s *discordgo.Session, i *discordgo.Interaction, dr
 func draftEmbed(v application.DraftView) *discordgo.MessageEmbed {
 	left := 2*application.DraftPicksPerTeam - len(v.Sides[0].Picks) - len(v.Sides[1].Picks)
 	return &discordgo.MessageEmbed{
-		Title:       fmt.Sprintf("Драфт: %s vs %s", v.Sides[0].Captain.Name, v.Sides[1].Captain.Name),
+		Title:       fmt.Sprintf("Драфт (1-2-2-2-1): %s vs %s", v.Sides[0].Captain.Name, v.Sides[1].Captain.Name),
 		Description: fmt.Sprintf("Ход: **%s** · осталось выбрать: %d", v.Sides[v.Turn].Captain.Name, left),
 		Color:       draftEmbedColor,
 		Fields: []*discordgo.MessageEmbedField{
-			{Name: "Команда A", Value: draftSideList(v.Sides[0]), Inline: true},
-			{Name: "Команда B", Value: draftSideList(v.Sides[1]), Inline: true},
+			{Name: "Команда A", Value: draftSideList(v.Sides[0], v.Roles), Inline: true},
+			{Name: "Команда B", Value: draftSideList(v.Sides[1], v.Roles), Inline: true},
 		},
 		Footer: &discordgo.MessageEmbedFooter{
-			Text: "Капитан, чей ход, выбирает игрока в поле ниже. Кто свободен — кнопка «Свободные игроки».",
+			Text: "Порядок пиков: 1-2-2-2-1. Капитан выбирает игрока ниже. Свободные роли и мейны — кнопка «Свободные игроки».",
 		},
 	}
 }
 
-func draftSideList(side application.DraftSide) string {
-	names := []string{side.Captain.Name + " (капитан)"}
+func draftSideList(side application.DraftSide, roles map[int][]domain.MixRole) string {
+	capLine := side.Captain.Name + " (капитан)"
+	if r := roles[side.Captain.ID]; len(r) > 0 {
+		capLine += " " + domain.FormatMixRolesCompact(r)
+	}
+	names := []string{capLine}
 	for _, p := range side.Picks {
-		names = append(names, p.Name)
+		line := p.Name
+		if r := roles[p.ID]; len(r) > 0 {
+			line += " " + domain.FormatMixRolesCompact(r)
+		}
+		names = append(names, line)
 	}
 	return formatPlayerList(names)
 }

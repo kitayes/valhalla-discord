@@ -1,0 +1,1101 @@
+[
+  {
+    "id": 109,
+    "name": "Aamon",
+    "file": "Aamon.png",
+    "roles": [
+      "Assassin"
+    ]
+  },
+  {
+    "id": 9,
+    "name": "Akai",
+    "file": "Akai.png",
+    "roles": [
+      "Tank"
+    ]
+  },
+  {
+    "id": 64,
+    "name": "Aldous",
+    "file": "Aldous.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 4,
+    "name": "Alice",
+    "file": "Alice.png",
+    "roles": [
+      "Tank",
+      "Mage"
+    ]
+  },
+  {
+    "id": 28,
+    "name": "Alpha",
+    "file": "Alpha.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 7,
+    "name": "Alucard",
+    "file": "Alucard.png",
+    "roles": [
+      "Fighter",
+      "Assassin"
+    ]
+  },
+  {
+    "id": 55,
+    "name": "Angela",
+    "file": "Angela.png",
+    "roles": [
+      "Support"
+    ]
+  },
+  {
+    "id": 45,
+    "name": "Argus",
+    "file": "Argus.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 120,
+    "name": "Arlott",
+    "file": "Arlott.png",
+    "roles": [
+      "Fighter",
+      "Assassin"
+    ]
+  },
+  {
+    "id": 93,
+    "name": "Atlas",
+    "file": "Atlas.png",
+    "roles": [
+      "Tank"
+    ]
+  },
+  {
+    "id": 108,
+    "name": "Aulus",
+    "file": "Aulus.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 36,
+    "name": "Aurora",
+    "file": "Aurora.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 77,
+    "name": "Badang",
+    "file": "Badang.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 2,
+    "name": "Balmond",
+    "file": "Balmond.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 11,
+    "name": "Bane",
+    "file": "Bane.png",
+    "roles": [
+      "Fighter",
+      "Mage"
+    ]
+  },
+  {
+    "id": 99,
+    "name": "Barats",
+    "file": "Barats.png",
+    "roles": [
+      "Tank",
+      "Fighter"
+    ]
+  },
+  {
+    "id": 87,
+    "name": "Baxia",
+    "file": "Baxia.png",
+    "roles": [
+      "Tank"
+    ]
+  },
+  {
+    "id": 105,
+    "name": "Beatrix",
+    "file": "Beatrix.png",
+    "roles": [
+      "Marksman"
+    ]
+  },
+  {
+    "id": 70,
+    "name": "Belerick",
+    "file": "Belerick.png",
+    "roles": [
+      "Tank"
+    ]
+  },
+  {
+    "id": 97,
+    "name": "Benedetta",
+    "file": "Benedetta.png",
+    "roles": [
+      "Assassin",
+      "Fighter"
+    ]
+  },
+  {
+    "id": 100,
+    "name": "Brody",
+    "file": "Brody.png",
+    "roles": [
+      "Marksman"
+    ]
+  },
+  {
+    "id": 12,
+    "name": "Bruno",
+    "file": "Bruno.png",
+    "roles": [
+      "Marksman"
+    ]
+  },
+  {
+    "id": 92,
+    "name": "Carmilla",
+    "file": "Carmilla.png",
+    "roles": [
+      "Support",
+      "Tank"
+    ]
+  },
+  {
+    "id": 91,
+    "name": "Cecilion",
+    "file": "Cecilion.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 61,
+    "name": "Chang'e",
+    "file": "Chang'e.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 124,
+    "name": "Chip",
+    "file": "Chip.png",
+    "roles": [
+      "Support",
+      "Tank"
+    ]
+  },
+  {
+    "id": 26,
+    "name": "Chou",
+    "file": "Chou.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 123,
+    "name": "Cici",
+    "file": "Cici.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 65,
+    "name": "Claude",
+    "file": "Claude.png",
+    "roles": [
+      "Marksman"
+    ]
+  },
+  {
+    "id": 13,
+    "name": "Clint",
+    "file": "Clint.png",
+    "roles": [
+      "Marksman"
+    ]
+  },
+  {
+    "id": 33,
+    "name": "Cyclops",
+    "file": "Cyclops.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 48,
+    "name": "Diggie",
+    "file": "Diggie.png",
+    "roles": [
+      "Support"
+    ]
+  },
+  {
+    "id": 85,
+    "name": "Dyrroth",
+    "file": "Dyrroth.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 111,
+    "name": "Edith",
+    "file": "Edith.png",
+    "roles": [
+      "Tank",
+      "Marksman"
+    ]
+  },
+  {
+    "id": 81,
+    "name": "Esmeralda",
+    "file": "Esmeralda.png",
+    "roles": [
+      "Tank",
+      "Mage"
+    ]
+  },
+  {
+    "id": 34,
+    "name": "Estes",
+    "file": "Estes.png",
+    "roles": [
+      "Support"
+    ]
+  },
+  {
+    "id": 15,
+    "name": "Eudora",
+    "file": "Eudora.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 17,
+    "name": "Fanny",
+    "file": "Fanny.png",
+    "roles": [
+      "Assassin"
+    ]
+  },
+  {
+    "id": 76,
+    "name": "Faramis",
+    "file": "Faramis.png",
+    "roles": [
+      "Support",
+      "Mage"
+    ]
+  },
+  {
+    "id": 112,
+    "name": "Floryn",
+    "file": "Floryn.png",
+    "roles": [
+      "Support"
+    ]
+  },
+  {
+    "id": 10,
+    "name": "Franco",
+    "file": "Franco.png",
+    "roles": [
+      "Tank"
+    ]
+  },
+  {
+    "id": 117,
+    "name": "Fredrinn",
+    "file": "Fredrinn.png",
+    "roles": [
+      "Fighter",
+      "Tank"
+    ]
+  },
+  {
+    "id": 22,
+    "name": "Freya",
+    "file": "Freya.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 41,
+    "name": "Gatotkaca",
+    "file": "Gatotkaca.png",
+    "roles": [
+      "Tank",
+      "Fighter"
+    ]
+  },
+  {
+    "id": 104,
+    "name": "Gloo",
+    "file": "Gloo.png",
+    "roles": [
+      "Tank"
+    ]
+  },
+  {
+    "id": 23,
+    "name": "Gord",
+    "file": "Gord.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 79,
+    "name": "Granger",
+    "file": "Granger.png",
+    "roles": [
+      "Marksman"
+    ]
+  },
+  {
+    "id": 44,
+    "name": "Grock",
+    "file": "Grock.png",
+    "roles": [
+      "Tank",
+      "Fighter"
+    ]
+  },
+  {
+    "id": 80,
+    "name": "Guinevere",
+    "file": "Guinevere.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 56,
+    "name": "Gusion",
+    "file": "Gusion.png",
+    "roles": [
+      "Assassin"
+    ]
+  },
+  {
+    "id": 60,
+    "name": "Hanabi",
+    "file": "Hanabi.png",
+    "roles": [
+      "Marksman"
+    ]
+  },
+  {
+    "id": 69,
+    "name": "Hanzo",
+    "file": "Hanzo.png",
+    "roles": [
+      "Assassin"
+    ]
+  },
+  {
+    "id": 73,
+    "name": "Harith",
+    "file": "Harith.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 42,
+    "name": "Harley",
+    "file": "Harley.png",
+    "roles": [
+      "Assassin",
+      "Mage"
+    ]
+  },
+  {
+    "id": 21,
+    "name": "Hayabusa",
+    "file": "Hayabusa.png",
+    "roles": [
+      "Assassin"
+    ]
+  },
+  {
+    "id": 51,
+    "name": "Helcurt",
+    "file": "Helcurt.png",
+    "roles": [
+      "Assassin"
+    ]
+  },
+  {
+    "id": 35,
+    "name": "Hilda",
+    "file": "Hilda.png",
+    "roles": [
+      "Fighter",
+      "Tank"
+    ]
+  },
+  {
+    "id": 133,
+    "name": "Hirara",
+    "file": "Hirara.png",
+    "roles": [
+      "Assassin"
+    ]
+  },
+  {
+    "id": 49,
+    "name": "Hylos",
+    "file": "Hylos.png",
+    "roles": [
+      "Tank"
+    ]
+  },
+  {
+    "id": 43,
+    "name": "Irithel",
+    "file": "Irithel.png",
+    "roles": [
+      "Marksman"
+    ]
+  },
+  {
+    "id": 121,
+    "name": "Ixia",
+    "file": "Ixia.png",
+    "roles": [
+      "Marksman"
+    ]
+  },
+  {
+    "id": 54,
+    "name": "Jawhead",
+    "file": "Jawhead.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 32,
+    "name": "Johnson",
+    "file": "Johnson.png",
+    "roles": [
+      "Tank",
+      "Support"
+    ]
+  },
+  {
+    "id": 118,
+    "name": "Joy",
+    "file": "Joy.png",
+    "roles": [
+      "Assassin"
+    ]
+  },
+  {
+    "id": 116,
+    "name": "Julian",
+    "file": "Julian.png",
+    "roles": [
+      "Assassin",
+      "Fighter"
+    ]
+  },
+  {
+    "id": 75,
+    "name": "Kadita",
+    "file": "Kadita.png",
+    "roles": [
+      "Mage",
+      "Assassin"
+    ]
+  },
+  {
+    "id": 25,
+    "name": "Kagura",
+    "file": "Kagura.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 62,
+    "name": "Kaja",
+    "file": "Kaja.png",
+    "roles": [
+      "Support"
+    ]
+  },
+  {
+    "id": 128,
+    "name": "Kalea",
+    "file": "Kalea.png",
+    "roles": [
+      "Support",
+      "Fighter"
+    ]
+  },
+  {
+    "id": 8,
+    "name": "Karina",
+    "file": "Karina.png",
+    "roles": [
+      "Assassin"
+    ]
+  },
+  {
+    "id": 40,
+    "name": "Karrie",
+    "file": "Karrie.png",
+    "roles": [
+      "Marksman"
+    ]
+  },
+  {
+    "id": 98,
+    "name": "Khaleed",
+    "file": "Khaleed.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 78,
+    "name": "Khufra",
+    "file": "Khufra.png",
+    "roles": [
+      "Tank"
+    ]
+  },
+  {
+    "id": 71,
+    "name": "Kimmy",
+    "file": "Kimmy.png",
+    "roles": [
+      "Marksman",
+      "Mage"
+    ]
+  },
+  {
+    "id": 47,
+    "name": "Lancelot",
+    "file": "Lancelot.png",
+    "roles": [
+      "Assassin"
+    ]
+  },
+  {
+    "id": 37,
+    "name": "Lapu-Lapu",
+    "file": "Lapu-Lapu.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 18,
+    "name": "Layla",
+    "file": "Layla.png",
+    "roles": [
+      "Marksman"
+    ]
+  },
+  {
+    "id": 67,
+    "name": "Leomord",
+    "file": "Leomord.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 53,
+    "name": "Lesley",
+    "file": "Lesley.png",
+    "roles": [
+      "Marksman",
+      "Assassin"
+    ]
+  },
+  {
+    "id": 84,
+    "name": "Ling",
+    "file": "Ling.png",
+    "roles": [
+      "Assassin"
+    ]
+  },
+  {
+    "id": 20,
+    "name": "Lolita",
+    "file": "Lolita.png",
+    "roles": [
+      "Support",
+      "Tank"
+    ]
+  },
+  {
+    "id": 127,
+    "name": "Lukas",
+    "file": "Lukas.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 68,
+    "name": "Lunox",
+    "file": "Lunox.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 96,
+    "name": "Luo Yi",
+    "file": "Luo Yi.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 86,
+    "name": "Lylia",
+    "file": "Lylia.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 132,
+    "name": "Marcel",
+    "file": "Marcel.png",
+    "roles": [
+      "Support"
+    ]
+  },
+  {
+    "id": 58,
+    "name": "Martis",
+    "file": "Martis.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 88,
+    "name": "Masha",
+    "file": "Masha.png",
+    "roles": [
+      "Fighter",
+      "Tank"
+    ]
+  },
+  {
+    "id": 102,
+    "name": "Mathilda",
+    "file": "Mathilda.png",
+    "roles": [
+      "Support",
+      "Assassin"
+    ]
+  },
+  {
+    "id": 114,
+    "name": "Melissa",
+    "file": "Melissa.png",
+    "roles": [
+      "Marksman"
+    ]
+  },
+  {
+    "id": 19,
+    "name": "Minotaur",
+    "file": "Minotaur.png",
+    "roles": [
+      "Tank",
+      "Support"
+    ]
+  },
+  {
+    "id": 74,
+    "name": "Minsitthar",
+    "file": "Minsitthar.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 1,
+    "name": "Miya",
+    "file": "Miya.png",
+    "roles": [
+      "Marksman"
+    ]
+  },
+  {
+    "id": 31,
+    "name": "Moskov",
+    "file": "Moskov.png",
+    "roles": [
+      "Marksman"
+    ]
+  },
+  {
+    "id": 5,
+    "name": "Nana",
+    "file": "Nana.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 24,
+    "name": "Natalia",
+    "file": "Natalia.png",
+    "roles": [
+      "Assassin"
+    ]
+  },
+  {
+    "id": 107,
+    "name": "Natan",
+    "file": "Natan.png",
+    "roles": [
+      "Marksman"
+    ]
+  },
+  {
+    "id": 122,
+    "name": "Nolan",
+    "file": "Nolan.png",
+    "roles": [
+      "Assassin"
+    ]
+  },
+  {
+    "id": 119,
+    "name": "Novaria",
+    "file": "Novaria.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 130,
+    "name": "Obsidia",
+    "file": "Obsidia.png",
+    "roles": [
+      "Marksman"
+    ]
+  },
+  {
+    "id": 46,
+    "name": "Odette",
+    "file": "Odette.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 103,
+    "name": "Paquito",
+    "file": "Paquito.png",
+    "roles": [
+      "Fighter",
+      "Assassin"
+    ]
+  },
+  {
+    "id": 52,
+    "name": "Pharsa",
+    "file": "Pharsa.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 106,
+    "name": "Phoveus",
+    "file": "Phoveus.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 94,
+    "name": "Popol and Kupa",
+    "file": "Popol and Kupa.png",
+    "roles": [
+      "Marksman"
+    ]
+  },
+  {
+    "id": 14,
+    "name": "Rafaela",
+    "file": "Rafaela.png",
+    "roles": [
+      "Support"
+    ]
+  },
+  {
+    "id": 39,
+    "name": "Roger",
+    "file": "Roger.png",
+    "roles": [
+      "Fighter",
+      "Marksman"
+    ]
+  },
+  {
+    "id": 29,
+    "name": "Ruby",
+    "file": "Ruby.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 3,
+    "name": "Saber",
+    "file": "Saber.png",
+    "roles": [
+      "Assassin"
+    ]
+  },
+  {
+    "id": 63,
+    "name": "Selena",
+    "file": "Selena.png",
+    "roles": [
+      "Assassin",
+      "Mage"
+    ]
+  },
+  {
+    "id": 90,
+    "name": "Silvanna",
+    "file": "Silvanna.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 131,
+    "name": "Sora",
+    "file": "Sora.png",
+    "roles": [
+      "Fighter",
+      "Assassin"
+    ]
+  },
+  {
+    "id": 27,
+    "name": "Sun",
+    "file": "Sun.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 126,
+    "name": "Suyou",
+    "file": "Suyou.png",
+    "roles": [
+      "Assassin",
+      "Fighter"
+    ]
+  },
+  {
+    "id": 82,
+    "name": "Terizla",
+    "file": "Terizla.png",
+    "roles": [
+      "Fighter",
+      "Tank"
+    ]
+  },
+  {
+    "id": 72,
+    "name": "Thamuz",
+    "file": "Thamuz.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 6,
+    "name": "Tigreal",
+    "file": "Tigreal.png",
+    "roles": [
+      "Tank"
+    ]
+  },
+  {
+    "id": 59,
+    "name": "Uranus",
+    "file": "Uranus.png",
+    "roles": [
+      "Tank"
+    ]
+  },
+  {
+    "id": 66,
+    "name": "Vale",
+    "file": "Vale.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 110,
+    "name": "Valentina",
+    "file": "Valentina.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 57,
+    "name": "Valir",
+    "file": "Valir.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 38,
+    "name": "Vexana",
+    "file": "Vexana.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 89,
+    "name": "Wanwan",
+    "file": "Wanwan.png",
+    "roles": [
+      "Marksman"
+    ]
+  },
+  {
+    "id": 83,
+    "name": "X.Borg",
+    "file": "X.Borg.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 115,
+    "name": "Xavier",
+    "file": "Xavier.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 30,
+    "name": "Yi Sun-shin",
+    "file": "Yi Sun-shin.png",
+    "roles": [
+      "Assassin",
+      "Marksman"
+    ]
+  },
+  {
+    "id": 113,
+    "name": "Yin",
+    "file": "Yin.png",
+    "roles": [
+      "Fighter",
+      "Assassin"
+    ]
+  },
+  {
+    "id": 95,
+    "name": "Yu Zhong",
+    "file": "Yu Zhong.png",
+    "roles": [
+      "Fighter"
+    ]
+  },
+  {
+    "id": 101,
+    "name": "Yve",
+    "file": "Yve.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 129,
+    "name": "Zetian",
+    "file": "Zetian.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 50,
+    "name": "Zhask",
+    "file": "Zhask.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 125,
+    "name": "Zhuxin",
+    "file": "Zhuxin.png",
+    "roles": [
+      "Mage"
+    ]
+  },
+  {
+    "id": 16,
+    "name": "Zilong",
+    "file": "Zilong.png",
+    "roles": [
+      "Fighter",
+      "Assassin"
+    ]
+  }
+]

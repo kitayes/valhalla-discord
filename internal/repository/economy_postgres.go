@@ -51,14 +51,14 @@ func (r *EconomyPostgres) GetPlayerEconomy(ctx context.Context, playerID int) (*
 	var lastDaily sql.NullTime
 	err := r.db.QueryRowContext(ctx,
 		`SELECT id, name, discord_id, points, xp, level, voice_seconds, messages_count,
-		        last_daily_at, daily_streak, profile_title, profile_color, bet_insurance_count
+		        last_daily_at, daily_streak, profile_title, profile_color, bet_insurance_count, raffle_tickets
 		   FROM players
 		  WHERE id = $1 AND is_deleted = FALSE`,
 		playerID,
 	).Scan(
 		&e.PlayerID, &e.Name, &discordID, &e.Points, &e.XP, &e.Level,
 		&e.VoiceSeconds, &e.MessagesCount, &lastDaily, &e.DailyStreak,
-		&e.ProfileTitle, &e.ProfileColor, &e.BetInsuranceCount,
+		&e.ProfileTitle, &e.ProfileColor, &e.BetInsuranceCount, &e.RaffleTickets,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("player %d: %w", playerID, domain.ErrPlayerNotFound)
@@ -701,6 +701,13 @@ func (r *EconomyPostgres) PurchaseShopItem(ctx context.Context, playerID, itemID
 		); err != nil {
 			return nil, fmt.Errorf("failed to grant bet insurance: %w", err)
 		}
+	case domain.ShopKindRaffleTicket:
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE players SET points = $1, raffle_tickets = raffle_tickets + 1 WHERE id = $2`,
+			newBalance, playerID,
+		); err != nil {
+			return nil, fmt.Errorf("failed to grant raffle ticket: %w", err)
+		}
 	case domain.ShopKindDiscordRole:
 		if _, err := tx.ExecContext(ctx, `UPDATE players SET points = $1 WHERE id = $2`, newBalance, playerID); err != nil {
 			return nil, fmt.Errorf("failed to debit coins for role: %w", err)
@@ -1136,6 +1143,11 @@ func (r *EconomyPostgres) AdminRefundShopOrder(ctx context.Context, orderID int,
 		case domain.ShopKindBetInsurance:
 			err = tx.QueryRowContext(ctx,
 				`UPDATE players SET points = points + $1, bet_insurance_count = GREATEST(0, bet_insurance_count - 1) WHERE id = $2 RETURNING points`,
+				order.PricePaid, order.PlayerID,
+			).Scan(&newBalance)
+		case domain.ShopKindRaffleTicket:
+			err = tx.QueryRowContext(ctx,
+				`UPDATE players SET points = points + $1, raffle_tickets = GREATEST(0, raffle_tickets - 1) WHERE id = $2 RETURNING points`,
 				order.PricePaid, order.PlayerID,
 			).Scan(&newBalance)
 		default:

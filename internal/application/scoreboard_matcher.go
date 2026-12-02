@@ -40,6 +40,7 @@ type MatchedRow struct {
 	Kills       int
 	Deaths      int
 	Assists     int
+	Champion    string
 	Rating      float64
 	Confidence  float64
 	PlayerID    int
@@ -107,6 +108,7 @@ func MatchScoreboardToLobby(roster LobbyRoster, parsed *models.Match) *Scoreboar
 			Kills:      p.Kills,
 			Deaths:     p.Deaths,
 			Assists:    p.Assists,
+			Champion:   strings.TrimSpace(p.Champion),
 			Rating:     p.Rating,
 			Confidence: p.Confidence,
 		}
@@ -297,6 +299,7 @@ func RevalidateReview(roster LobbyRoster, res *ScoreboardMatchResult) {
 			Kills:      row.Kills,
 			Deaths:     row.Deaths,
 			Assists:    row.Assists,
+			Champion:   row.Champion,
 			Rating:     row.Rating,
 			Confidence: row.Confidence,
 		}

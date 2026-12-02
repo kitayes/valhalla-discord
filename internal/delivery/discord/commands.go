@@ -450,6 +450,7 @@ func (b *Bot) newShopAdminCommand() *discordgo.ApplicationCommand {
 							{Name: "Цвет рамки профиля (HEX)", Value: "profile_color"},
 							{Name: "Кастомный титул", Value: "title"},
 							{Name: "Страховка ставки", Value: "bet_insurance"},
+							{Name: "Билет розыгрыша алмазов", Value: "raffle_ticket"},
 						},
 					},
 					{Type: discordgo.ApplicationCommandOptionInteger, Name: "price", Description: "Цена в ValCoins", Required: true, MinValue: &minPrice},

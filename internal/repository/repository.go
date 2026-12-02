@@ -47,6 +47,9 @@ type Match interface {
 	AddManualAlias(ctx context.Context, playerID int, alias string) error
 	DeleteAlias(ctx context.Context, playerID int, alias string) (bool, error)
 	MergePlayers(ctx context.Context, sourceID, targetID int) (*models.PlayerMergeSummary, error)
+	SetFavoriteHeroes(ctx context.Context, playerID int, heroes []string) error
+	GetFavoriteHeroes(ctx context.Context, playerID int) ([]string, error)
+	GetFavoriteHeroesBatch(ctx context.Context, playerIDs []int) (map[int][]string, error)
 }
 
 type LobbyMatch interface {
@@ -144,6 +147,15 @@ type QuestSeason interface {
 	CloseSeasonAndReset(ctx context.Context, standings []models.SeasonStanding, matchesPlayed int, nextName, resetMode, closedBy string, now time.Time) (*models.CloseSeasonResult, error)
 }
 
+type Activity interface {
+	GetProfile(ctx context.Context, discordID string) (*models.ActivityProfile, error)
+	RecordDuelResult(ctx context.Context, winnerDiscordID, loserDiscordID string) error
+	RecordQuizWin(ctx context.Context, discordID string) (int, error)
+	GiveCommend(ctx context.Context, matchID int, fromDiscordID, toDiscordID string) (bool, error)
+	ListRaffleEntries(ctx context.Context) ([]models.RaffleEntry, error)
+	ResetRaffleTickets(ctx context.Context) (int, error)
+}
+
 type Repository struct {
 	Match
 	LobbyMatch
@@ -152,6 +164,7 @@ type Repository struct {
 	License
 	QueueBan
 	QuestSeason
+	Activity
 	db *sql.DB
 }
 
@@ -168,6 +181,7 @@ func NewRepository(ctx context.Context, cfg *Config, db *sql.DB, cacheSize int) 
 		License:     NewLicensePostgres(db),
 		QueueBan:    NewQueueBanPostgres(db),
 		QuestSeason: NewQuestSeasonPostgres(db),
+		Activity:    NewActivityPostgres(db),
 		db:          db,
 	}, nil
 }

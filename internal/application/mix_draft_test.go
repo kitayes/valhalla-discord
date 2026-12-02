@@ -81,19 +81,17 @@ func TestStartDraftNumbersDraftsDistinctly(t *testing.T) {
 }
 
 // pickAll makes the eight picks of a draft whose captains are players 1 and 2,
-// taking players 3..10 in order: A takes 3, B takes 4, A takes 5, ...
+// following the 1-2-2-2-1 snake order: A, B, B, A, A, B, B, A.
 func pickAll(t *testing.T, l *LobbyService, draftID int) DraftView {
 	t.Helper()
 	var v DraftView
-	for target := 3; target <= 10; target++ {
-		picker := discordID(1)
-		if target%2 == 0 {
-			picker = discordID(2)
-		}
+	order := []int{1, 2, 2, 1, 1, 2, 2, 1}
+	for idx, capNum := range order {
+		target := 3 + idx
 		var err error
-		v, err = l.PickPlayer(draftID, picker, discordID(target))
+		v, err = l.PickPlayer(draftID, discordID(capNum), discordID(target))
 		if err != nil {
-			t.Fatalf("pick of player %d: %v", target, err)
+			t.Fatalf("pick #%d of player %d by captain %d: %v", idx+1, target, capNum, err)
 		}
 	}
 	return v
@@ -170,7 +168,8 @@ func TestDraftCompletesAfterEightPicks(t *testing.T) {
 	if !v.Complete {
 		t.Fatal("draft not complete after eight picks")
 	}
-	for side, want := range [2][]int{{3, 5, 7, 9}, {4, 6, 8, 10}} {
+	// 1-2-2-2-1 snake draft: A picks 3, B picks 4 & 5, A picks 6 & 7, B picks 8 & 9, A picks 10.
+	for side, want := range [2][]int{{3, 6, 7, 10}, {4, 5, 8, 9}} {
 		got := v.Sides[side].Picks
 		if len(got) != len(want) {
 			t.Fatalf("side %d has %d picks, want %d", side, len(got), len(want))

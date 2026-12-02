@@ -35,6 +35,10 @@ services:
       dockerfile: Dockerfile
     container_name: blackwatch_ocr
     restart: always
+    environment:
+      - HEROES_DIR=/app/heroes
+    volumes:
+      - ./assets/heroes:/app/heroes:ro
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 15s

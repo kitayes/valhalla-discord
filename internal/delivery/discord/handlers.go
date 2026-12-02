@@ -42,6 +42,11 @@ func (b *Bot) handleTop(ctx context.Context, s *discordgo.Session, i *discordgo.
 
 	var sb strings.Builder
 	title := "Таблица лидеров (по MMR)"
+	cardTitle := "VALHALLA LEADERBOARD · MMR"
+	cardSub := "Сезонный рейтинг игроков (SS–F)"
+	var cardRows []LeaderboardRow
+
+	streaks, _ := b.services.MatchService.GetBatchStreaks(ctx)
 
 	if sortBy == "mmr" {
 		if len(players) == 0 {
@@ -78,15 +83,29 @@ func (b *Bot) handleTop(ctx context.Context, s *discordgo.Session, i *discordgo.
 			medal := getMedalEmoji(idx)
 			tier := domain.DetermineTier(pl.CurrentMMR)
 			fmt.Fprintf(&sb, "%s **%s** — **%d MMR** (%s)", medal, pl.Name, pl.CurrentMMR, tier)
+			row := LeaderboardRow{
+				Rank:   idx + 1,
+				Name:   pl.Name,
+				Tier:   tier,
+				MMR:    pl.CurrentMMR,
+				Streak: streaks[pl.ID],
+			}
 			if st := statsByID[pl.ID]; st != nil && st.Matches > 0 {
 				wr := calculateWinRate(st)
 				kda := calculateKDA(st.Kills, st.Deaths, st.Assists)
+				row.WinRate = wr
+				row.KDA = kda
+				row.Matches = st.Matches
+				row.MVP = st.MVP
 				fmt.Fprintf(&sb, " | WR: `%.0f%%` (%dW/%dL) | KDA: `%.2f`", wr, st.Wins, st.Losses, kda)
 				if st.MVP > 0 {
 					fmt.Fprintf(&sb, " [MVP×%d]", st.MVP)
 				}
 			}
 			sb.WriteByte('\n')
+			if idx < 10 {
+				cardRows = append(cardRows, row)
+			}
 		}
 	} else {
 		if len(stats) == 0 {
@@ -95,8 +114,12 @@ func (b *Bot) handleTop(ctx context.Context, s *discordgo.Session, i *discordgo.
 		}
 		if sortBy == "winrate" {
 			title = "Таблица лидеров (по Винрейту)"
+			cardTitle = "VALHALLA LEADERBOARD · WINRATE"
+			cardSub = "Лучший процент побед в сезоне"
 		} else {
 			title = "Таблица лидеров (по KDA)"
+			cardTitle = "VALHALLA LEADERBOARD · KDA"
+			cardSub = "Самый высокий средний KDA"
 		}
 		topCount := topPlayersLimit
 		if len(stats) < topCount {
@@ -106,6 +129,10 @@ func (b *Bot) handleTop(ctx context.Context, s *discordgo.Session, i *discordgo.
 			medal := getMedalEmoji(idx)
 			wr := calculateWinRate(p)
 			kda := calculateKDA(p.Kills, p.Deaths, p.Assists)
+			mmrVal := mmrByID[p.ID]
+			if mmrVal == 0 {
+				mmrVal = domain.BaseMMR
+			}
 			mmrPart := ""
 			if mmr, ok := mmrByID[p.ID]; ok {
 				mmrPart = fmt.Sprintf(" | `%d MMR`", mmr)
@@ -116,6 +143,19 @@ func (b *Bot) handleTop(ctx context.Context, s *discordgo.Session, i *discordgo.
 				fmt.Fprintf(&sb, " [MVP×%d]", p.MVP)
 			}
 			sb.WriteByte('\n')
+			if idx < 10 {
+				cardRows = append(cardRows, LeaderboardRow{
+					Rank:    idx + 1,
+					Name:    p.Name,
+					Tier:    domain.DetermineTier(mmrVal),
+					MMR:     mmrVal,
+					WinRate: wr,
+					KDA:     kda,
+					Matches: p.Matches,
+					MVP:     p.MVP,
+					Streak:  streaks[p.ID],
+				})
+			}
 		}
 	}
 
@@ -126,9 +166,25 @@ func (b *Bot) handleTop(ctx context.Context, s *discordgo.Session, i *discordgo.
 		Footer:      &discordgo.MessageEmbedFooter{Text: "Valhalla Ranked Season • /rich — топ по ValCoins и уровню XP"},
 	}
 
+	respData := &discordgo.InteractionResponseData{Embeds: []*discordgo.MessageEmbed{embed}}
+	if len(cardRows) > 0 {
+		if pngBytes, renderErr := RenderLeaderboardCard(LeaderboardCardData{
+			Title:    cardTitle,
+			Subtitle: cardSub,
+			Rows:     cardRows,
+		}); renderErr == nil && len(pngBytes) > 0 {
+			embed.Image = &discordgo.MessageEmbedImage{URL: "attachment://top_card.png"}
+			respData.Files = []*discordgo.File{{
+				Name:        "top_card.png",
+				ContentType: "image/png",
+				Reader:      bytes.NewReader(pngBytes),
+			}}
+		}
+	}
+
 	b.respond(s, i, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{Embeds: []*discordgo.MessageEmbed{embed}},
+		Data: respData,
 	})
 }
 
@@ -235,7 +291,7 @@ func (b *Bot) handleProfile(ctx context.Context, s *discordgo.Session, i *discor
 	)
 
 	// 3. Economy, activity XP/level, custom title & frame color.
-	b.appendEconomyFields(ctx, embed, id)
+	customTagline := b.appendEconomyFields(ctx, embed, id)
 
 	// 4. Hall of Fame podium trophies from archived seasons.
 	b.appendSeasonTrophiesField(ctx, embed, id)
@@ -243,9 +299,83 @@ func (b *Bot) handleProfile(ctx context.Context, s *discordgo.Session, i *discor
 	// 5. Recent MMR movement (last 5 matches with base + KDA + medal breakdown).
 	b.appendMMRHistoryField(ctx, embed, id)
 
+	// 6. Heroes, insights, community activities, and esports PNG passport card.
+	insights, _ := b.services.MatchService.GetPlayerInsights(ctx, id)
+	favHeroes, _ := b.services.MatchService.GetFavoriteHeroes(ctx, id)
+	if len(favHeroes) > 0 {
+		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+			Name:   "⭐ Мейн-герои (/heroes)",
+			Value:  strings.Join(favHeroes, " · "),
+			Inline: true,
+		})
+	}
+	if insights != nil && len(insights.TopHeroes) > 0 {
+		parts := make([]string, 0, len(insights.TopHeroes))
+		for _, h := range insights.TopHeroes {
+			parts = append(parts, fmt.Sprintf("**%s** (`%.0f%%` WR, `%.2f` KDA, %d игр)", h.Name, h.WinRate(), h.KDA(), h.Matches))
+		}
+		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+			Name:   "🎭 Статистика по героям",
+			Value:  strings.Join(parts, "\n"),
+			Inline: false,
+		})
+	}
+	b.appendCommunityActivityField(ctx, embed, id)
+
+	respData := &discordgo.InteractionResponseData{Embeds: []*discordgo.MessageEmbed{embed}}
+	mmrVal := domain.BaseMMR
+	if mmrs, mErr := b.services.Lobby.GetPlayerMMRsBatch(ctx, []int{id}); mErr == nil {
+		if v, exists := mmrs[id]; exists {
+			mmrVal = v
+		}
+	}
+	var mmrPoints []int
+	if hist, hErr := b.services.Lobby.GetMMRHistory(ctx, id, 12); hErr == nil && len(hist) > 0 {
+		mmrPoints = make([]int, len(hist))
+		for idx := range hist {
+			mmrPoints[len(hist)-1-idx] = hist[idx].After
+		}
+	}
+	cardData := ProfileCardData{
+		PlayerName:    p.Name,
+		PlayerID:      id,
+		MMR:           mmrVal,
+		Tier:          domain.DetermineTier(mmrVal),
+		Matches:       p.Matches,
+		Wins:          p.Wins,
+		Losses:        p.Losses,
+		Kills:         p.Kills,
+		Deaths:        p.Deaths,
+		Assists:       p.Assists,
+		MVP:           p.MVP,
+		SVP:           p.SVP,
+		MMRPoints:     mmrPoints,
+		CustomTagline: customTagline,
+		HeroSlots:     buildProfileHeroSlots(insights, favHeroes),
+	}
+	if insights != nil {
+		cardData.CurrentStreak = insights.CurrentStreak
+		cardData.BestWinStreak = insights.BestWinStreak
+		cardData.RecentForm = insights.RecentForm
+		if insights.BestDuo != nil {
+			cardData.BestDuo = fmt.Sprintf("%s (%.0f%%, %dW-%dL)", insights.BestDuo.Name, insights.BestDuo.WinRate(), insights.BestDuo.Wins, insights.BestDuo.Losses)
+		}
+		if insights.Nemesis != nil {
+			cardData.Nemesis = fmt.Sprintf("%s (%.0f%%, %dW-%dL)", insights.Nemesis.Name, insights.Nemesis.WinRate(), insights.Nemesis.Wins, insights.Nemesis.Losses)
+		}
+	}
+	if pngBytes, renderErr := RenderProfileCard(cardData); renderErr == nil && len(pngBytes) > 0 {
+		embed.Image = &discordgo.MessageEmbedImage{URL: "attachment://profile_card.png"}
+		respData.Files = []*discordgo.File{{
+			Name:        "profile_card.png",
+			ContentType: "image/png",
+			Reader:      bytes.NewReader(pngBytes),
+		}}
+	}
+
 	b.respond(s, i, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{Embeds: []*discordgo.MessageEmbed{embed}},
+		Data: respData,
 	})
 }
 
@@ -253,14 +383,14 @@ func (b *Bot) handleProfile(ctx context.Context, s *discordgo.Session, i *discor
 const mmrHistoryInProfile = 5
 
 // appendEconomyFields applies custom profile title/color and adds ValCoins and XP level.
-func (b *Bot) appendEconomyFields(ctx context.Context, embed *discordgo.MessageEmbed, playerID int) {
+func (b *Bot) appendEconomyFields(ctx context.Context, embed *discordgo.MessageEmbed, playerID int) string {
 	if b.services == nil || b.services.EconomyService == nil {
-		return
+		return ""
 	}
 	econ, err := b.services.EconomyService.GetPlayerEconomy(ctx, playerID)
 	if err != nil {
 		b.logger.Warn("profile: failed to read economy for player %d: %v", playerID, err)
-		return
+		return ""
 	}
 	if econ.ProfileTitle != "" {
 		embed.Description = fmt.Sprintf("🏷️ **«%s»**", econ.ProfileTitle)
@@ -271,10 +401,14 @@ func (b *Bot) appendEconomyFields(ctx context.Context, embed *discordgo.MessageE
 
 	lvl, curXP, needXP := domain.LevelFromXP(econ.XP)
 	bar := domain.FormatProgressBar(curXP, needXP, 10)
+	rafflePart := ""
+	if econ.RaffleTickets > 0 {
+		rafflePart = fmt.Sprintf(" • 🎟️ Билетов: %d", econ.RaffleTickets)
+	}
 	embed.Fields = append(embed.Fields,
 		&discordgo.MessageEmbedField{
 			Name:   fmt.Sprintf("Кошелёк (%s)", domain.CurrencyName),
-			Value:  fmt.Sprintf("**%s** • 🛡️ Страховок: %d", domain.FormatCoins(econ.Points), econ.BetInsuranceCount),
+			Value:  fmt.Sprintf("**%s** • 🛡️ Страховок: %d%s", domain.FormatCoins(econ.Points), econ.BetInsuranceCount, rafflePart),
 			Inline: true,
 		},
 		&discordgo.MessageEmbedField{
@@ -283,6 +417,7 @@ func (b *Bot) appendEconomyFields(ctx context.Context, embed *discordgo.MessageE
 			Inline: true,
 		},
 	)
+	return econ.ProfileTitle
 }
 
 func (b *Bot) appendMMRHeaderField(ctx context.Context, embed *discordgo.MessageEmbed, playerID int) {

@@ -16,10 +16,23 @@ const DraftPicksPerTeam = 4
 // pick atomic: a player leaves the lobby and joins a team in one step, so two
 // drafts running side by side cannot take the same person.
 type draft struct {
-	id       int
-	captains [2]lobbyEntry   // [0] captains team A, [1] team B
-	teams    [2][]lobbyEntry // picks, captains excluded
-	turn     int             // index of the captain to pick next
+	id          int
+	captains    [2]lobbyEntry   // [0] captains team A, [1] team B
+	teams       [2][]lobbyEntry // picks, captains excluded
+	firstPicker int             // captain who won the coin flip (0 or 1)
+	turn        int             // index of the captain to pick next
+}
+
+// snakeTurn returns which captain picks next (0 or 1) under a fair 1-2-2-2-1
+// snake draft order given who won the coin flip and how many picks are done.
+func snakeTurn(firstPicker, totalPicks int) int {
+	// Order of offsets from firstPicker: 0, 1, 1, 0, 0, 1, 1, 0.
+	switch totalPicks {
+	case 0, 3, 4, 7:
+		return firstPicker
+	default:
+		return 1 - firstPicker
+	}
 }
 
 // DraftSide is one team of a draft.
@@ -35,6 +48,7 @@ type DraftView struct {
 	Sides    [2]DraftSide
 	Turn     int
 	Complete bool
+	Roles    map[int][]domain.MixRole
 }
 
 func (d *draft) complete() bool {
@@ -42,12 +56,23 @@ func (d *draft) complete() bool {
 }
 
 func (d *draft) view() DraftView {
-	v := DraftView{ID: d.id, Turn: d.turn, Complete: d.complete()}
+	v := DraftView{
+		ID:       d.id,
+		Turn:     d.turn,
+		Complete: d.complete(),
+		Roles:    make(map[int][]domain.MixRole, 10),
+	}
 	for side := range d.captains {
 		v.Sides[side].Captain = d.captains[side].player
+		if len(d.captains[side].roles) > 0 {
+			v.Roles[d.captains[side].player.ID] = append([]domain.MixRole(nil), d.captains[side].roles...)
+		}
 		picks := make([]models.Player, len(d.teams[side]))
 		for i, e := range d.teams[side] {
 			picks[i] = e.player
+			if len(e.roles) > 0 {
+				v.Roles[e.player.ID] = append([]domain.MixRole(nil), e.roles...)
+			}
 		}
 		v.Sides[side].Picks = picks
 	}
@@ -80,7 +105,8 @@ func (l *LobbyService) startDraftLocked(captainA, captainB string) (DraftView, [
 	b, noticesB, _ := l.takeFromMainLocked(captainB)
 
 	l.nextDraftID++
-	d := &draft{id: l.nextDraftID, captains: [2]lobbyEntry{a, b}, turn: l.coin()}
+	first := l.coin()
+	d := &draft{id: l.nextDraftID, captains: [2]lobbyEntry{a, b}, firstPicker: first, turn: first}
 	l.drafts[d.id] = d
 	return d.view(), append(noticesA, noticesB...), nil
 }
@@ -152,7 +178,7 @@ func (l *LobbyService) pickLocked(draftID int, picker, target string) (DraftView
 	}
 
 	d.teams[d.turn] = append(d.teams[d.turn], e)
-	d.turn = 1 - d.turn
+	d.turn = snakeTurn(d.firstPicker, len(d.teams[0])+len(d.teams[1]))
 	return d.view(), notices, nil
 }
 

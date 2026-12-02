@@ -64,8 +64,10 @@ type Bot struct {
 	pendingReviews    map[int]*pendingScoreboardReview // matchID -> awaiting referee confirmation
 	betCards          map[int]*discordBetCard          // matchID -> dedicated betting channel card
 	matchCards        map[int]matchCardRef             // matchID -> parent lobby channel match card
+	matchVoices       map[int]matchVoicePair           // matchID -> temporary team voice channels
 	activity          *activityTracker
 	seasonCloses      *seasonCloseStore
+	quizzes           *quizStore
 }
 
 type matchCardRef struct {
@@ -116,8 +118,10 @@ func NewBot(cfg *config.Config, services *application.Service, logger applicatio
 		pendingReviews:    make(map[int]*pendingScoreboardReview),
 		betCards:          make(map[int]*discordBetCard),
 		matchCards:        make(map[int]matchCardRef),
+		matchVoices:       make(map[int]matchVoicePair),
 		activity:          newActivityTracker(),
 		seasonCloses:      newSeasonCloseStore(),
+		quizzes:           newQuizStore(),
 	}
 }
 
@@ -222,6 +226,12 @@ func (b *Bot) Init() error {
 		b.newQuestsCommand(),
 		b.newSeasonCommand(),
 		b.newSeasonAdminCommand(),
+		b.newHeroesCommand(),
+		b.newDigestCommand(),
+		b.newDuelCommand(),
+		b.newLFGCommand(),
+		b.newGuessCommand(),
+		b.newRaffleDrawCommand(),
 	)
 
 	// Wrap interaction handler with panic recovery
@@ -263,6 +273,13 @@ func (b *Bot) Init() error {
 	// Register the "Привязать профиль" button that opens the registration modal
 	b.RegisterBindModalHandlers()
 
+	// Register Room ID modal button and community activity component handlers
+	b.RegisterRoomHandlers()
+	b.RegisterDuelHandlers()
+	b.RegisterLFGHandlers()
+	b.RegisterQuizHandlers()
+	b.RegisterCommendHandlers()
+
 	// Register clan tag tracking handlers
 	b.AddClanTagHandlers(b.cfg)
 
@@ -284,6 +301,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	b.sweepBetting()
 	b.startLobbyMaintenance()
 	b.startVoiceXPTracker()
+	b.startQuizScheduler()
 
 	b.logger.Info("Discord Bot Started. Cleaning up and registering slash commands...")
 
@@ -505,6 +523,21 @@ func (b *Bot) onInteraction(s *discordgo.Session, i *discordgo.InteractionCreate
 	case "season":
 		b.handleSeason(ctx, s, i.Interaction)
 		return
+	case "heroes":
+		b.handleHeroes(ctx, s, i.Interaction)
+		return
+	case "digest":
+		b.handleDigest(ctx, s, i.Interaction)
+		return
+	case "duel":
+		b.handleDuel(ctx, s, i.Interaction)
+		return
+	case "lfg":
+		b.handleLFG(ctx, s, i.Interaction)
+		return
+	case "guess":
+		b.handleGuess(ctx, s, i.Interaction)
+		return
 	}
 
 	// Match lifecycle: referee OR admin. Kept out of the admin-only switch below
@@ -596,6 +629,8 @@ func (b *Bot) onInteraction(s *discordgo.Session, i *discordgo.InteractionCreate
 		b.handleProfileAdmin(ctx, s, i.Interaction)
 	case "season_admin":
 		b.handleSeasonAdmin(ctx, s, i.Interaction)
+	case "raffle_draw":
+		b.handleRaffleDraw(ctx, s, i.Interaction)
 	}
 }
 
@@ -699,6 +734,22 @@ func (b *Bot) popMatchCard(matchID int) (matchCardRef, bool) {
 	return ref, ok
 }
 
+func (b *Bot) setMatchVoices(matchID int, pair matchVoicePair) {
+	b.cacheMu.Lock()
+	b.matchVoices[matchID] = pair
+	b.cacheMu.Unlock()
+}
+
+func (b *Bot) popMatchVoices(matchID int) (matchVoicePair, bool) {
+	b.cacheMu.Lock()
+	pair, ok := b.matchVoices[matchID]
+	if ok {
+		delete(b.matchVoices, matchID)
+	}
+	b.cacheMu.Unlock()
+	return pair, ok
+}
+
 func (b *Bot) onMessage(s *discordgo.Session, m *discordgo.MessageCreate) {
 	// Bot-is-bot protection
 	if m.Author.ID == s.State.User.ID {
@@ -714,6 +765,11 @@ func (b *Bot) onMessage(s *discordgo.Session, m *discordgo.MessageCreate) {
 
 	ctx, cancel := b.opContext(screenshotTimeout)
 	defer cancel()
+
+	// Hero visual quiz answers work in any channel where a quiz is active.
+	if b.tryHandleQuizGuess(ctx, s, m) {
+		return
+	}
 
 	// Allow screenshots in the configured channel OR in a known match thread.
 	//

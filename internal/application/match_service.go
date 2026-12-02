@@ -273,6 +273,7 @@ func (s *MatchServiceImpl) CommitLobbyScoreboard(ctx context.Context, req Commit
 			Kills:      max(row.Kills, 0),
 			Deaths:     max(row.Deaths, 0),
 			Assists:    max(row.Assists, 0),
+			Champion:   strings.TrimSpace(row.Champion),
 			Rating:     row.Rating,
 			Confidence: row.Confidence,
 		})
@@ -920,4 +921,16 @@ func (s *MatchServiceImpl) GetExcelReport(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func (s *MatchServiceImpl) SetFavoriteHeroes(ctx context.Context, playerID int, heroes []string) error {
+	return s.repo.SetFavoriteHeroes(ctx, playerID, heroes)
+}
+
+func (s *MatchServiceImpl) GetFavoriteHeroes(ctx context.Context, playerID int) ([]string, error) {
+	return s.repo.GetFavoriteHeroes(ctx, playerID)
+}
+
+func (s *MatchServiceImpl) GetFavoriteHeroesBatch(ctx context.Context, playerIDs []int) (map[int][]string, error) {
+	return s.repo.GetFavoriteHeroesBatch(ctx, playerIDs)
 }

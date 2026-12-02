@@ -78,6 +78,10 @@ func (b *Bot) onModalSubmit(s *discordgo.Session, i *discordgo.InteractionCreate
 		b.handleScoreboardKDAModal(s, i)
 		return
 	}
+	if strings.HasPrefix(data.CustomID, modalMatchRoomPrefix) {
+		b.handleRoomModalSubmit(s, i)
+		return
+	}
 	if strings.HasPrefix(data.CustomID, modalShopTitlePrefix) || strings.HasPrefix(data.CustomID, modalShopPrizePrefix) {
 		ctx, cancel := b.opContext(interactionTimeout)
 		defer cancel()
@@ -140,12 +144,29 @@ func modalValue(data discordgo.ModalSubmitInteractionData, customID string) stri
 func (b *Bot) onAutocomplete(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	data := i.ApplicationCommandData()
 
-	var prefix string
+	var focusedName, prefix string
 	for _, opt := range data.Options {
-		if opt.Focused && opt.Name == "nickname" {
+		if opt.Focused {
+			focusedName = opt.Name
 			prefix = strings.TrimSpace(opt.StringValue())
 			break
 		}
+	}
+
+	if focusedName == "hero" || focusedName == "hero1" || focusedName == "hero2" || focusedName == "hero3" {
+		matches := SuggestHeroes(prefix, autocompleteLimit)
+		choices := make([]*discordgo.ApplicationCommandOptionChoice, 0, len(matches))
+		for _, h := range matches {
+			choices = append(choices, &discordgo.ApplicationCommandOptionChoice{
+				Name:  h.Name,
+				Value: h.Name,
+			})
+		}
+		b.respond(s, i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionApplicationCommandAutocompleteResult,
+			Data: &discordgo.InteractionResponseData{Choices: choices},
+		})
+		return
 	}
 
 	ctx, cancel := b.opContext(interactionTimeout)

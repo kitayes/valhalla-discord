@@ -22,6 +22,7 @@ const (
 	componentLabelLeave      = "Выйти из лобби"
 	componentIDMarkActive    = "lobby_mark_active"
 	componentIDLeave         = "lobby_leave"
+	componentIDRoleSelect    = "lobby_role_select"
 )
 
 func (b *Bot) newLobbyCommand() *discordgo.ApplicationCommand {
@@ -50,7 +51,7 @@ func (b *Bot) onLobbyButton(s *discordgo.Session, i *discordgo.InteractionCreate
 	}
 
 	data := i.MessageComponentData()
-	if data.CustomID != componentIDMarkActive && data.CustomID != componentIDLeave {
+	if data.CustomID != componentIDMarkActive && data.CustomID != componentIDLeave && data.CustomID != componentIDRoleSelect {
 		return
 	}
 
@@ -69,6 +70,8 @@ func (b *Bot) onLobbyButton(s *discordgo.Session, i *discordgo.InteractionCreate
 		b.handleMarkActive(ctx, s, i)
 	case componentIDLeave:
 		b.handleLeaveLobby(ctx, s, i)
+	case componentIDRoleSelect:
+		b.handleLobbyRoleSelect(ctx, s, i)
 	}
 }
 
@@ -104,6 +107,14 @@ func (b *Bot) handleMarkActive(ctx context.Context, s *discordgo.Session, i *dis
 	}
 	userID := member.User.ID
 	username := member.User.Username
+
+	if !b.isUserOnStage(b.guildID(i.GuildID), userID) {
+		b.respondMessage(s, i.Interaction, fmt.Sprintf(
+			"🎙️ Сначала зайдите в голосовой/Stage канал ожидания <#%s>, затем нажмите кнопку входа в лобби.",
+			b.cfg.MixStageChannelID,
+		), true)
+		return
+	}
 
 	// Look up player by discord_id
 	player, err := b.findPlayerByDiscordID(ctx, userID)
@@ -224,6 +235,68 @@ func (b *Bot) buildLobbyEmbed() *discordgo.MessageEmbed {
 	}
 }
 
+func (b *Bot) handleLobbyRoleSelect(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) {
+	if !b.services.Lobby.IsOpen() {
+		b.respondMessage(s, i.Interaction, "Лобби закрыто администратором. Ожидайте открытия.", true)
+		return
+	}
+	member := interactionMember(i.Interaction)
+	if member == nil || member.User == nil {
+		return
+	}
+	userID := member.User.ID
+	if !b.isUserOnStage(b.guildID(i.GuildID), userID) {
+		b.respondMessage(s, i.Interaction, fmt.Sprintf(
+			"🎙️ Сначала зайдите в голосовой/Stage канал ожидания <#%s>, затем выберите роли.",
+			b.cfg.MixStageChannelID,
+		), true)
+		return
+	}
+
+	player, err := b.findPlayerByDiscordID(ctx, userID)
+	if err != nil {
+		b.respond(s, i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{
+				Content:    "Ваш Discord не привязан к профилю игрока. Сначала привяжите ник:",
+				Components: bindPromptComponents(),
+				Flags:      discordgo.MessageFlagsEphemeral,
+			},
+		})
+		return
+	}
+
+	var chosen []domain.MixRole
+	for _, raw := range i.MessageComponentData().Values {
+		if r, ok := domain.ParseMixRole(raw); ok {
+			chosen = append(chosen, r)
+		}
+	}
+
+	_, joinErr := b.services.Lobby.TryAddPlayer(ctx, player, userID)
+	if errors.Is(joinErr, domain.ErrAlreadyQueued) {
+		b.services.Lobby.UpdateActivity(player.ID)
+		joinErr = nil
+	}
+	if joinErr != nil {
+		b.respondMessage(s, i.Interaction, joinMessage(joinErr), true)
+		return
+	}
+	b.services.Lobby.SetPlayerRoles(userID, chosen)
+
+	if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseUpdateMessage,
+		Data: &discordgo.InteractionResponseData{
+			Embeds:     []*discordgo.MessageEmbed{b.buildLobbyEmbed()},
+			Components: b.buildLobbyComponents(),
+		},
+	}); err != nil {
+		b.logger.Error("lobby: failed to refresh embed after role select: %v", err)
+		return
+	}
+	b.followupEphemeral(s, i.Interaction, fmt.Sprintf("✅ Вы в лобби! Выбранные роли: **%s**", domain.FormatMixRolesText(chosen)))
+}
+
 func (b *Bot) buildLobbyComponents() []discordgo.MessageComponent {
 	isOpen := b.services.Lobby.IsOpen()
 
@@ -233,6 +306,16 @@ func (b *Bot) buildLobbyComponents() []discordgo.MessageComponent {
 		joinStyle = discordgo.SecondaryButton
 		leaveStyle = discordgo.SecondaryButton
 	}
+
+	roleOpts := make([]discordgo.SelectMenuOption, 0, 5)
+	for _, r := range domain.AllMixRoles() {
+		roleOpts = append(roleOpts, discordgo.SelectMenuOption{
+			Label: r.Label(),
+			Value: string(r),
+			Emoji: &discordgo.ComponentEmoji{Name: r.Emoji()},
+		})
+	}
+	minOne := 1
 
 	return []discordgo.MessageComponent{
 		discordgo.ActionsRow{
@@ -248,6 +331,19 @@ func (b *Bot) buildLobbyComponents() []discordgo.MessageComponent {
 					Style:    leaveStyle,
 					CustomID: componentIDLeave,
 					Disabled: !isOpen,
+				},
+			},
+		},
+		discordgo.ActionsRow{
+			Components: []discordgo.MessageComponent{
+				discordgo.SelectMenu{
+					MenuType:    discordgo.StringSelectMenu,
+					CustomID:    componentIDRoleSelect,
+					Placeholder: "🎯 Выбрать роли MLBB и войти в лобби (1–5)...",
+					MinValues:   &minOne,
+					MaxValues:   len(roleOpts),
+					Options:     roleOpts,
+					Disabled:    !isOpen,
 				},
 			},
 		},
